@@ -1,0 +1,6 @@
+{
+  "name": "Adaptive Audio Engine",
+  "description": "Real-time 48 kHz adaptive stereo audio DSP & AI console paired with a fixed-point-ready Windows Python golden reference package (VB-Cable, DF2T 10-band EQ, harmonic bass, M/S spatializer, dynamics, FPGA Q2.30 export).",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
