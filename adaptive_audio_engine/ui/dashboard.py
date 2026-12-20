@@ -116,6 +116,15 @@ class AdaptiveAudioDashboard:
             self.auto_switch.select()
         self.auto_switch.pack(fill="x", padx=22, pady=(0, 14))
 
+        self.dolby_var = ctk.BooleanVar(value=self.controls.dolby_dialogue)
+        ctk.CTkSwitch(
+            sidebar,
+            text="Dolby-Style Voice Boost",
+            variable=self.dolby_var,
+            progress_color="#34D399",
+            command=lambda: setattr(self.controls, "dolby_dialogue", bool(self.dolby_var.get())),
+        ).pack(fill="x", padx=22, pady=8)
+
         self.night_var = ctk.BooleanVar(value=self.controls.night_mode)
         ctk.CTkSwitch(
             sidebar,
@@ -244,12 +253,12 @@ class AdaptiveAudioDashboard:
             self.controls.spatial_width * 100.0, self._on_width_change,
         )
         self.vocal_slider, self.vocal_lbl = self._make_enhancer_card(
-            enh_row, 2, "Voice Clarity", "Focused center dialogue lift", "#34D399",
+            enh_row, 2, "Voice Clarity", "Center dialogue 280 Hz–3.8 kHz", "#34D399",
             self.controls.vocal_clarity * 100.0, self._on_vocal_change,
         )
         self.boost_slider, self.boost_lbl = self._make_enhancer_card(
-            enh_row, 3, "Volume Boost", "Up to +12 dB quiet movie lift", "#F59E0B",
-            (self.controls.loudness_boost_db / 12.0) * 100.0, self._on_boost_change,
+            enh_row, 3, "Volume Boost", "Up to +18 dB quiet movie lift", "#F59E0B",
+            (self.controls.loudness_boost_db / 18.0) * 100.0, self._on_boost_change,
         )
         self.boost_lbl.configure(text=f"+{self.controls.loudness_boost_db:.1f} dB")
 
@@ -316,7 +325,7 @@ class AdaptiveAudioDashboard:
         self.vocal_lbl.configure(text=f"{int(val)}%")
 
     def _on_boost_change(self, val: float) -> None:
-        db = (float(val) / 100.0) * 12.0
+        db = (float(val) / 100.0) * 18.0
         self.controls.loudness_boost_db = db
         self.boost_lbl.configure(text=f"+{db:.1f} dB")
 
@@ -357,8 +366,9 @@ class AdaptiveAudioDashboard:
             self.width_lbl.configure(text=f"{int(self.controls.spatial_width * 100)}%")
             self.vocal_slider.set(self.controls.vocal_clarity * 100.0)
             self.vocal_lbl.configure(text=f"{int(self.controls.vocal_clarity * 100)}%")
-            self.boost_slider.set((self.controls.loudness_boost_db / 12.0) * 100.0)
+            self.boost_slider.set((self.controls.loudness_boost_db / 18.0) * 100.0)
             self.boost_lbl.configure(text=f"+{self.controls.loudness_boost_db:.1f} dB")
+            self.dolby_var.set(self.controls.dolby_dialogue)
             self.night_var.set(self.controls.night_mode)
             self.cf_var.set(self.controls.headphone_crossfeed)
             if self.controls.auto_mode:

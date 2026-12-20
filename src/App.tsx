@@ -145,6 +145,7 @@ export default function App() {
       bassPunch: bassEnabled ? controls.bassPunch : 0,
       spatialWidth: surroundEnabled ? controls.spatialWidth : 0,
       vocalClarity: vocalEnabled ? controls.vocalClarity : 0,
+      dolbyDialogue: vocalEnabled && controls.dolbyDialogue,
       loudnessBoostDb: boostEnabled ? controls.loudnessBoostDb : 0,
       nightMode: boostEnabled || controls.nightMode,
     };
@@ -232,9 +233,11 @@ export default function App() {
             typeof parsed.spatialWidth === 'number' ? Math.max(0, Math.min(1, parsed.spatialWidth)) : prev.spatialWidth,
           vocalClarity:
             typeof parsed.vocalClarity === 'number' ? Math.max(0, Math.min(1, parsed.vocalClarity)) : prev.vocalClarity,
+          dolbyDialogue:
+            typeof parsed.dolbyDialogue === 'boolean' ? parsed.dolbyDialogue : prev.dolbyDialogue,
           loudnessBoostDb:
             typeof parsed.loudnessBoostDb === 'number'
-              ? Math.max(0, Math.min(12, parsed.loudnessBoostDb))
+              ? Math.max(0, Math.min(18, parsed.loudnessBoostDb))
               : prev.loudnessBoostDb,
           nightMode: typeof parsed.nightMode === 'boolean' ? parsed.nightMode : prev.nightMode,
           headphoneCrossfeed:
@@ -401,6 +404,28 @@ export default function App() {
 
               <div className="flex flex-wrap items-center gap-3 shrink-0">
                 <button
+                  onClick={() =>
+                    setControls((c) => {
+                      const nextDolby = !c.dolbyDialogue;
+                      if (nextDolby) setVocalEnabled(true);
+                      return {
+                        ...c,
+                        dolbyDialogue: nextDolby,
+                        vocalClarity: nextDolby ? Math.max(c.vocalClarity, 0.78) : c.vocalClarity,
+                      };
+                    })
+                  }
+                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
+                    controls.dolbyDialogue && vocalEnabled
+                      ? 'bg-[#34D399]/15 border-[#34D399] text-[#34D399]'
+                      : 'bg-[#101521] border-[#25314B] text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Mic className="w-3.5 h-3.5" />
+                  {controls.dolbyDialogue && vocalEnabled ? 'Dolby-Style Voice: ON' : 'Dolby-Style Voice'}
+                </button>
+
+                <button
                   onClick={() => setControls((c) => ({ ...c, autoMode: !c.autoMode }))}
                   className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
                     controls.autoMode
@@ -541,9 +566,9 @@ export default function App() {
                 />
                 <RotaryDial
                   label="Voice Clarity"
-                  description="Focused center dialogue & vocal intelligibility"
+                  description="Center dialogue boost (280 Hz–3.8 kHz, hiss-free)"
                   value={Math.round(controls.vocalClarity * 100)}
-                  defaultValue={45}
+                  defaultValue={65}
                   accent="#34D399"
                   enabled={vocalEnabled}
                   onToggle={setVocalEnabled}
@@ -551,8 +576,8 @@ export default function App() {
                 />
                 <RotaryDial
                   label="Volume Boost"
-                  description="Lifts quiet movies up to +12 dB safely under -0.5 dBFS"
-                  value={Math.round((controls.loudnessBoostDb / 12) * 100)}
+                  description="Up to +18 dB loud boost + auto quiet-voice lift"
+                  value={Math.round((controls.loudnessBoostDb / 18) * 100)}
                   defaultValue={50}
                   accent="#F59E0B"
                   enabled={boostEnabled}
@@ -561,14 +586,14 @@ export default function App() {
                     setControls((c) => ({
                       ...c,
                       nightMode: on,
-                      loudnessBoostDb: on && c.loudnessBoostDb === 0 ? 6 : c.loudnessBoostDb,
+                      loudnessBoostDb: on && c.loudnessBoostDb === 0 ? 9 : c.loudnessBoostDb,
                     }));
                   }}
                   onChange={(v) => {
                     setBoostEnabled(v > 0);
                     setControls((c) => ({
                       ...c,
-                      loudnessBoostDb: (v / 100) * 12,
+                      loudnessBoostDb: (v / 100) * 18,
                       nightMode: v > 0,
                     }));
                   }}

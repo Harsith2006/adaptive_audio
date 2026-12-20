@@ -127,16 +127,16 @@ PROFILES: Tuple[AudioProfile, ...] = (
         spatial_width=0.12,
         vocal_clarity=0.92,
         compression_amount=0.68,
-        description="Rumble cut, focused vocal presence, steady intelligibility.",
+        description="Isolated center voice boost with steady, hiss-free clarity.",
     ),
     AudioProfile(
         name="Movie / Cinematic",
         eq_gains_db=(4.5, 4.0, 2.0, 0.0, -1.0, 1.5, 2.5, 2.0, 2.5, 2.0),
         bass_drive=0.64,
         spatial_width=0.82,
-        vocal_clarity=0.72,
+        vocal_clarity=0.78,
         compression_amount=0.58,
-        description="Expansive surround-like width with center dialogue lift.",
+        description="Dolby-style surround width with strong center dialogue lock.",
     ),
 )
 
@@ -148,9 +148,10 @@ class UserControls:
     auto_mode: bool = True
     manual_profile_index: int = 0
     bass_punch: float = 0.55          # 0.0 - 1.0 slider
-    spatial_width: float = 0.50       # 0.0 - 1.0 slider
-    vocal_clarity: float = 0.45       # 0.0 - 1.0 slider
-    loudness_boost_db: float = 0.0    # 0.0 - 12.0 dB quiet-movie loudness boost
+    spatial_width: float = 0.55       # 0.0 - 1.0 slider
+    vocal_clarity: float = 0.65       # 0.0 - 1.0 slider
+    dolby_dialogue: bool = True       # Center-channel 280 Hz–3.8 kHz dialogue extractor & leveler
+    loudness_boost_db: float = 0.0    # 0.0 - 18.0 dB quiet-movie loudness boost
     night_mode: bool = False          # Automatic upward AGC / quiet-dialogue leveler
     headphone_crossfeed: bool = False
     bypass: bool = False              # Instant A/B loudness-matched bypass
@@ -164,6 +165,7 @@ class UserControls:
             "bass_punch": round(self.bass_punch, 4),
             "spatial_width": round(self.spatial_width, 4),
             "vocal_clarity": round(self.vocal_clarity, 4),
+            "dolby_dialogue": self.dolby_dialogue,
             "loudness_boost_db": round(self.loudness_boost_db, 2),
             "night_mode": self.night_mode,
             "headphone_crossfeed": self.headphone_crossfeed,
@@ -181,7 +183,8 @@ class UserControls:
         self.bass_punch = float(min(1.0, max(0.0, data.get("bass_punch", self.bass_punch))))
         self.spatial_width = float(min(1.0, max(0.0, data.get("spatial_width", self.spatial_width))))
         self.vocal_clarity = float(min(1.0, max(0.0, data.get("vocal_clarity", self.vocal_clarity))))
-        self.loudness_boost_db = float(min(12.0, max(0.0, data.get("loudness_boost_db", self.loudness_boost_db))))
+        self.dolby_dialogue = bool(data.get("dolby_dialogue", self.dolby_dialogue))
+        self.loudness_boost_db = float(min(18.0, max(0.0, data.get("loudness_boost_db", self.loudness_boost_db))))
         self.night_mode = bool(data.get("night_mode", self.night_mode))
         self.headphone_crossfeed = bool(data.get("headphone_crossfeed", self.headphone_crossfeed))
         self.bypass = bool(data.get("bypass", False))

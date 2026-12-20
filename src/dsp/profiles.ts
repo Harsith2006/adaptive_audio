@@ -82,7 +82,7 @@ export const PROFILES: AudioProfile[] = [
     spatialWidth: 0.12,
     vocalClarity: 0.92,
     compressionAmount: 0.68,
-    description: 'Rumble cut, focused vocal presence, steady intelligibility.',
+    description: 'Isolated center voice boost with steady, hiss-free clarity.',
   },
   {
     id: 'movie',
@@ -91,9 +91,9 @@ export const PROFILES: AudioProfile[] = [
     eqGainsDb: [4.5, 4.0, 2.0, 0.0, -1.0, 1.5, 2.5, 2.0, 2.5, 2.0],
     bassDrive: 0.64,
     spatialWidth: 0.82,
-    vocalClarity: 0.72,
+    vocalClarity: 0.78,
     compressionAmount: 0.58,
-    description: 'Expansive surround-like width with center dialogue lift.',
+    description: 'Dolby-style surround width with strong center dialogue lock.',
   },
 ];
 
@@ -103,7 +103,8 @@ export interface UserControls {
   bassPunch: number; // 0..1
   spatialWidth: number; // 0..1
   vocalClarity: number; // 0..1
-  loudnessBoostDb: number; // 0..12 dB quiet-movie makeup boost
+  dolbyDialogue: boolean; // Center-channel 280 Hz–3.8 kHz dialogue extractor & leveler
+  loudnessBoostDb: number; // 0..18 dB quiet-movie makeup boost
   nightMode: boolean;
   headphoneCrossfeed: boolean;
   bypass: boolean;
@@ -114,8 +115,9 @@ export const DEFAULT_CONTROLS: UserControls = {
   autoMode: true,
   manualProfileIndex: 0,
   bassPunch: 0.55,
-  spatialWidth: 0.5,
-  vocalClarity: 0.45,
+  spatialWidth: 0.55,
+  vocalClarity: 0.65,
+  dolbyDialogue: true,
   loudnessBoostDb: 0,
   nightMode: false,
   headphoneCrossfeed: false,

@@ -63,16 +63,21 @@ class DynamicsProcessor:
         self.compression_amount = 0.4
         self.night_mode = False
         self.boost_db = 0.0
+        self.sib_cut_db = 0.0
         self._agc_gain_db = 0.0
+        self._hiss_lp = _StereoOnePoleLP(16500.0, self.sample_rate)
 
         # Unused coeff reference for hardware export parity
         self._xover_coeffs_low = compute_lowpass_coeffs(220.0, 0.7071, self.sample_rate)
         self._xover_coeffs_high = compute_lowpass_coeffs(3200.0, 0.7071, self.sample_rate)
 
-    def set_params(self, compression_amount: float, night_mode: bool, boost_db: float = 0.0) -> None:
+    def set_params(
+        self, compression_amount: float, night_mode: bool, boost_db: float = 0.0, sib_cut_db: float = 0.0
+    ) -> None:
         self.compression_amount = float(max(0.0, min(1.0, compression_amount)))
         self.night_mode = bool(night_mode)
-        self.boost_db = float(max(0.0, min(12.0, boost_db)))
+        self.boost_db = float(max(0.0, min(18.0, boost_db)))
+        self.sib_cut_db = float(max(0.0, min(8.0, sib_cut_db)))
 
     def _soft_knee_gain(self, level: float, thresh: float, ratio: float, knee_db: float = 6.0) -> float:
         if level < 1e-7:
@@ -102,41 +107,48 @@ class DynamicsProcessor:
         crest_norm = max(0.0, min(1.0, (self.current_crest_db - 6.0) / 10.0))
         effective_amt = base_amt * (0.45 + 0.55 * crest_norm)
 
-        # Automatic quiet-movie upward AGC (noise-gated below -55 dBFS)
+        # Automatic quiet-movie upward AGC (strict noise gate at -42 dBFS so hiss/silence is NEVER boosted)
         rms_db = 20.0 * math.log10(max(self._rms_acc, 1e-6))
-        if self.night_mode and rms_db > -55.0:
-            target_rms_db = -17.0
+        if self.night_mode and rms_db > -42.0:
+            target_rms_db = -15.5
             desired_agc = max(0.0, min(10.0, target_rms_db - rms_db))
         else:
             desired_agc = 0.0
-        # Smooth upward lift (~400 ms) and faster ducking on explosions (~45 ms)
-        coeff = 0.04 if desired_agc > self._agc_gain_db else 0.25
+        # Smooth upward lift (~450 ms) and fast ducking on silence/peaks (~60 ms)
+        coeff = 0.04 if desired_agc > self._agc_gain_db else 0.30
         self._agc_gain_db += coeff * (desired_agc - self._agc_gain_db)
-        total_boost_lin = 10.0 ** ((self.boost_db + self._agc_gain_db) / 20.0)
+        total_boost_lin = 10.0 ** (min(20.0, self.boost_db + self._agc_gain_db) / 20.0)
 
-        # Band thresholds & ratios tuned for transparent musical leveling
+        # Band thresholds & ratios tuned to keep volume strong without crushing dynamics
         if self.night_mode:
-            thresholds = (0.18, 0.16, 0.16)
-            ratios = (3.6, 4.0, 3.2)
-            makeups = (1.18, 1.28, 1.14)
+            thresholds = (0.24, 0.22, 0.22)
+            ratios = (2.8, 3.0, 2.5)
+            makeups = (1.22, 1.38, 1.24)
         else:
             thresholds = (0.36, 0.30, 0.28)
-            ratios = (1.0 + 1.8 * effective_amt, 1.0 + 2.2 * effective_amt, 1.0 + 1.6 * effective_amt)
+            ratios = (1.0 + 1.6 * effective_amt, 1.0 + 1.9 * effective_amt, 1.0 + 1.4 * effective_amt)
             makeups = (
-                1.0 + 0.12 * effective_amt,
-                1.0 + 0.15 * effective_amt,
-                1.0 + 0.08 * effective_amt,
+                1.0 + 0.14 * effective_amt,
+                1.0 + 0.20 * effective_amt,
+                1.0 + 0.14 * effective_amt,
             )
 
         att, rel = self._att, self._rel
         lim_att, lim_rel = self._lim_att, self._lim_rel
         ceiling = self.ceiling
-        knee_start = ceiling * 0.84
+        knee_start = ceiling * 0.91
 
         min_comp_g = 1.0
         min_lim_g = 1.0
         sum_sq = 0.0
         block_peak = 0.0
+
+        # Dynamic anti-hiss low-pass cutoff (16.5 kHz down to 8.5 kHz as boost/sibilance rise)
+        boost_norm = self.boost_db / 18.0
+        hiss_fc = max(8500.0, min(18000.0, 16500.0 - 4500.0 * boost_norm - 350.0 * self.sib_cut_db))
+        hw = 2.0 * math.pi * hiss_fc / self.sample_rate
+        hiss_lp = self._hiss_lp
+        hiss_lp.alpha = hw / (hw + 1.0)
 
         split_l = self._split_low
         split_h = self._split_high
@@ -145,8 +157,7 @@ class DynamicsProcessor:
         lim_g = self._lim_gain
 
         for i in range(n_frames):
-            xl = float(buf[i, 0])
-            xr = float(buf[i, 1])
+            xl, xr, _, _ = hiss_lp.split(float(buf[i, 0]), float(buf[i, 1]))
 
             sum_sq += 0.5 * (xl * xl + xr * xr)
             pk = max(abs(xl), abs(xr))
@@ -177,13 +188,15 @@ class DynamicsProcessor:
             yl = (ll * g0 * makeups[0] + ml * g1 * makeups[1] + hl * g2 * makeups[2]) * total_boost_lin
             yr = (lr * g0 * makeups[0] + mr * g1 * makeups[1] + hr * g2 * makeups[2]) * total_boost_lin
 
-            # -0.5 dBFS soft-knee True-Peak Limiter
+            # Clean transparent peak-gain limiter (zero harmonic fizz/hiss distortion)
             out_pk = max(abs(yl), abs(yr))
-            if out_pk > knee_start:
-                # Smooth tanh soft-saturation knee approaching exact ceiling
-                norm_over = (out_pk - knee_start) / max(1e-6, ceiling - knee_start)
-                target_pk = knee_start + (ceiling - knee_start) * math.tanh(norm_over)
-                req_g = target_pk / out_pk
+            if out_pk > ceiling:
+                req_g = ceiling / out_pk
+            elif out_pk > knee_start:
+                # Very gentle linear taper near ceiling instead of waveshaping fizz
+                ratio_over = (out_pk - knee_start) / max(1e-6, ceiling - knee_start)
+                target_pk = knee_start + (ceiling - knee_start) * (ratio_over - 0.15 * ratio_over * ratio_over)
+                req_g = min(1.0, target_pk / out_pk)
             else:
                 req_g = 1.0
 

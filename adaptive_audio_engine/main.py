@@ -115,23 +115,41 @@ class RealTimeAudioEngine:
             clarity_amt = prof.vocal_clarity * (0.4 + 1.2 * ctrl.vocal_clarity)
             comp_amt = prof.compression_amount
 
-        # Merge profile EQ + user trims + automatic anti-harshness dip when boosted
+        # Merge profile EQ + user trims + Dolby-style voice clarity + anti-hiss / de-esser ("sss" suppression)
         eq_buf = self._eq_buf
-        boost_ratio = max(0.0, min(1.0, (ctrl.loudness_boost_db - 1.0) / 11.0))
+        clarity = max(0.0, min(1.0, float(ctrl.vocal_clarity)))
+        eff_clarity = min(1.25, clarity + (0.25 if ctrl.dolby_dialogue else 0.0))
+        boost_norm = max(0.0, min(1.0, float(ctrl.loudness_boost_db) / 18.0))
+        # Estimate dynamic sibilance from the AI thread's 6-band ratios (presence + air)
+        ai_feat = self.classifier.latest.features
+        sib_cut = 0.0
+        if ai_feat is not None:
+            air_e = float(ai_feat.band_ratios[5])
+            if air_e > 0.14:
+                sib_cut = min(5.5, (air_e - 0.14) * 20.0)
+
         for i in range(10):
             g = float(target_eq[i]) + float(ctrl.eq_user_offset_db[i])
-            if i == 6:       # 2 kHz upper-mid edge
-                g -= 0.9 * boost_ratio
-            elif i == 7:     # 4 kHz ear-piercing harshness zone
-                g -= 2.4 * boost_ratio
-            elif i == 8:     # 8 kHz sibilance zone
-                g -= 1.1 * boost_ratio
-            eq_buf[i] = g
+            if i == 3:       # 250 Hz low-mid mud cut opens natural clarity
+                g -= 2.8 * eff_clarity
+            elif i == 4:     # 500 Hz boxiness cleanup
+                g -= 1.4 * eff_clarity
+            elif i == 5:     # 1 kHz vocal body & intelligibility
+                g += 2.4 * eff_clarity
+            elif i == 6:     # 2 kHz crisp speech articulation
+                g += 3.2 * eff_clarity
+            elif i == 7:     # 4 kHz presence when low-boost, ear-comfort trim when boosted
+                g += 0.9 * eff_clarity - 1.6 * boost_norm
+            elif i == 8:     # 8 kHz "sss" sibilance de-esser
+                g -= 2.8 * boost_norm + sib_cut
+            elif i == 9:     # 16 kHz hiss / YouTube compression artifact suppression
+                g -= 4.0 * boost_norm + sib_cut * 1.15
+            eq_buf[i] = max(-15.0, min(15.0, g))
 
         self.eq.set_gains_db(eq_buf)
         self.bass.set_amount(bass_amt)
-        self.spatial.set_params(width_amt, clarity_amt, ctrl.headphone_crossfeed)
-        self.dynamics.set_params(comp_amt, ctrl.night_mode, ctrl.loudness_boost_db)
+        self.spatial.set_params(width_amt, clarity_amt, ctrl.headphone_crossfeed, ctrl.dolby_dialogue)
+        self.dynamics.set_params(comp_amt, ctrl.night_mode, ctrl.loudness_boost_db, sib_cut)
 
         # Always run DSP pipeline to keep delay lines warm (click-free A/B toggle)
         self.eq.process_inplace(work, n)
