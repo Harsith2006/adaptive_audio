@@ -130,25 +130,31 @@ class RealTimeAudioEngine:
 
         for i in range(10):
             g = float(target_eq[i]) + float(ctrl.eq_user_offset_db[i])
-            if i == 3:       # 250 Hz low-mid mud cut opens natural clarity
-                g -= 2.8 * eff_clarity
-            elif i == 4:     # 500 Hz boxiness cleanup
-                g -= 1.4 * eff_clarity
-            elif i == 5:     # 1 kHz vocal body & intelligibility
-                g += 2.4 * eff_clarity
-            elif i == 6:     # 2 kHz crisp speech articulation
-                g += 3.2 * eff_clarity
-            elif i == 7:     # 4 kHz presence when low-boost, ear-comfort trim when boosted
-                g += 0.9 * eff_clarity - 1.6 * boost_norm
-            elif i == 8:     # 8 kHz "sss" sibilance de-esser
-                g -= 2.8 * boost_norm + sib_cut
-            elif i == 9:     # 16 kHz hiss / YouTube compression artifact suppression
-                g -= 4.0 * boost_norm + sib_cut * 1.15
+            if i == 3:       # 250 Hz light mud trim (keep natural chest warmth!)
+                g -= 1.2 * eff_clarity
+            elif i == 4:     # 500 Hz gentle boxiness cleanup
+                g -= 0.6 * eff_clarity
+            elif i == 5:     # 1 kHz natural vocal body
+                g += 1.0 * eff_clarity
+            elif i == 6:     # 2 kHz smooth articulation
+                g += 1.6 * eff_clarity
+            elif i == 7:     # 4 kHz open presence
+                g += 0.8 * eff_clarity - 1.2 * boost_norm
+            elif i == 8:     # 8 kHz gentle sibilance polish
+                g -= 1.4 * boost_norm + 0.55 * sib_cut
+            elif i == 9:     # 16 kHz preserve natural air!
+                g -= 1.6 * boost_norm + 0.45 * sib_cut
             eq_buf[i] = max(-15.0, min(15.0, g))
 
         self.eq.set_gains_db(eq_buf)
         self.bass.set_amount(bass_amt)
-        self.spatial.set_params(width_amt, clarity_amt, ctrl.headphone_crossfeed, ctrl.dolby_dialogue)
+        self.spatial.set_params(
+            width_amt,
+            clarity_amt,
+            ctrl.headphone_crossfeed,
+            ctrl.dolby_dialogue,
+            ctrl.listening_mode == "movie_atmos",
+        )
         self.dynamics.set_params(comp_amt, ctrl.night_mode, ctrl.loudness_boost_db, sib_cut)
 
         # Always run DSP pipeline to keep delay lines warm (click-free A/B toggle)

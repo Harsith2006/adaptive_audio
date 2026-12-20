@@ -145,12 +145,13 @@ PROFILES: Tuple[AudioProfile, ...] = (
 class UserControls:
     """Thread-safe snapshot of user-facing control parameters."""
 
+    listening_mode: str = "music"     # "music" or "movie_atmos"
     auto_mode: bool = True
     manual_profile_index: int = 0
-    bass_punch: float = 0.55          # 0.0 - 1.0 slider
-    spatial_width: float = 0.55       # 0.0 - 1.0 slider
-    vocal_clarity: float = 0.65       # 0.0 - 1.0 slider
-    dolby_dialogue: bool = True       # Center-channel 280 Hz–3.8 kHz dialogue extractor & leveler
+    bass_punch: float = 0.62          # 0.0 - 1.0 slider
+    spatial_width: float = 0.58       # 0.0 - 1.0 slider
+    vocal_clarity: float = 0.50       # 0.0 - 1.0 slider
+    dolby_dialogue: bool = False      # Center-channel series opto leveler & warm presence
     loudness_boost_db: float = 0.0    # 0.0 - 18.0 dB quiet-movie loudness boost
     night_mode: bool = False          # Automatic upward AGC / quiet-dialogue leveler
     headphone_crossfeed: bool = False
@@ -160,6 +161,7 @@ class UserControls:
 
     def to_dict(self) -> Dict[str, object]:
         return {
+            "listening_mode": self.listening_mode,
             "auto_mode": self.auto_mode,
             "manual_profile_index": self.manual_profile_index,
             "bass_punch": round(self.bass_punch, 4),
@@ -178,6 +180,9 @@ class UserControls:
 
     def load_json(self, path: str | Path) -> None:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
+        mode = data.get("listening_mode", self.listening_mode)
+        if mode in ("music", "movie_atmos"):
+            self.listening_mode = str(mode)
         self.auto_mode = bool(data.get("auto_mode", self.auto_mode))
         self.manual_profile_index = int(data.get("manual_profile_index", 0)) % len(PROFILES)
         self.bass_punch = float(min(1.0, max(0.0, data.get("bass_punch", self.bass_punch))))

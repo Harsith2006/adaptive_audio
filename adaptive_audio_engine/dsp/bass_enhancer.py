@@ -105,11 +105,11 @@ class HarmonicBassEnhancer:
             # 1. Isolate sub-bass (< 110 Hz) via LR4 low-pass
             sub = lr_lp2.process_sample(lr_lp1.process_sample(mono))
 
-            # 2. Asymmetric harmonic saturation (tanh + 2nd & 3rd harmonics)
-            drive = 1.6 + 3.4 * amt
+            # 2. Gentle asymmetric harmonic saturation (warm & natural, zero synthetic buzz)
+            drive = 1.1 + 1.8 * amt
             driven = sub * drive
             sat_odd = math.tanh(driven)
-            sat_even = 0.22 * (driven * driven) / (1.0 + abs(driven))
+            sat_even = 0.14 * (driven * driven) / (1.0 + abs(driven))
             harm_raw = sat_odd + sat_even
 
             # 3. 1-pole DC blocker for asymmetric 2nd harmonic
@@ -121,7 +121,7 @@ class HarmonicBassEnhancer:
             harm_bp = bp_lp.process_sample(bp_hp.process_sample(dc_y))
 
             # 5. Clean blend back into L/R stereo bus
-            inject = harm_bp * (0.48 * amt)
+            inject = harm_bp * (0.26 * amt)
             buf[i, 0] = xl + inject
             buf[i, 1] = xr + inject
 

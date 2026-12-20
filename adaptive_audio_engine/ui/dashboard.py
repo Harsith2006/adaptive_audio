@@ -171,6 +171,38 @@ class AdaptiveAudioDashboard:
         main = ctk.CTkScrollableFrame(self.root, fg_color="#080A10", corner_radius=0)
         main.grid(row=0, column=1, sticky="nsew", padx=20, pady=16)
 
+        # 2 Primary Mode Buttons: Music vs Movie · Atmos-Style 3D
+        mode_row = ctk.CTkFrame(main, fg_color="transparent")
+        mode_row.pack(fill="x", pady=(0, 14))
+        mode_row.grid_columnconfigure(0, weight=1, uniform="mode")
+        mode_row.grid_columnconfigure(1, weight=1, uniform="mode")
+
+        self.music_mode_btn = ctk.CTkButton(
+            mode_row,
+            text="Music Mode  ·  Natural Hi-Fi Stereo",
+            height=44,
+            corner_radius=14,
+            font=ctk.CTkFont(size=14, weight="bold"),
+            fg_color="#121928" if self.controls.listening_mode == "music" else "#0F131D",
+            border_width=2,
+            border_color="#38BDF8" if self.controls.listening_mode == "music" else "#1D2536",
+            command=lambda: self._select_listening_mode("music"),
+        )
+        self.music_mode_btn.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        self.movie_mode_btn = ctk.CTkButton(
+            mode_row,
+            text="Movie · Atmos-Style 3D  ·  Surround + Dialogue",
+            height=44,
+            corner_radius=14,
+            font=ctk.CTkFont(size=14, weight="bold"),
+            fg_color="#171429" if self.controls.listening_mode == "movie_atmos" else "#0F131D",
+            border_width=2,
+            border_color="#A78BFA" if self.controls.listening_mode == "movie_atmos" else "#1D2536",
+            command=lambda: self._select_listening_mode("movie_atmos"),
+        )
+        self.movie_mode_btn.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+
         # Hero Active Profile Card
         hero = ctk.CTkFrame(main, fg_color="#0F131D", border_width=1, border_color="#1F2940", corner_radius=18)
         hero.pack(fill="x", pady=(0, 16))
@@ -253,7 +285,7 @@ class AdaptiveAudioDashboard:
             self.controls.spatial_width * 100.0, self._on_width_change,
         )
         self.vocal_slider, self.vocal_lbl = self._make_enhancer_card(
-            enh_row, 2, "Voice Clarity", "Center dialogue 280 Hz–3.8 kHz", "#34D399",
+            enh_row, 2, "Voice Clarity", "Natural center dialogue & warmth", "#34D399",
             self.controls.vocal_clarity * 100.0, self._on_vocal_change,
         )
         self.boost_slider, self.boost_lbl = self._make_enhancer_card(
@@ -329,6 +361,41 @@ class AdaptiveAudioDashboard:
         self.controls.loudness_boost_db = db
         self.boost_lbl.configure(text=f"+{db:.1f} dB")
 
+    def _select_listening_mode(self, mode: str) -> None:
+        self.controls.listening_mode = mode
+        if mode == "music":
+            self.controls.auto_mode = True
+            self.controls.bass_punch = 0.62
+            self.controls.spatial_width = 0.58
+            self.controls.vocal_clarity = 0.50
+            self.controls.dolby_dialogue = False
+            self.auto_switch.select()
+            self.music_mode_btn.configure(fg_color="#121928", border_color="#38BDF8")
+            self.movie_mode_btn.configure(fg_color="#0F131D", border_color="#1D2536")
+        else:
+            self.controls.auto_mode = False
+            self.controls.manual_profile_index = 5
+            self.controls.bass_punch = 0.68
+            self.controls.spatial_width = 0.85
+            self.controls.vocal_clarity = 0.72
+            self.controls.dolby_dialogue = True
+            self.controls.night_mode = True
+            self.controls.loudness_boost_db = max(self.controls.loudness_boost_db, 6.0)
+            self.auto_switch.deselect()
+            self.music_mode_btn.configure(fg_color="#0F131D", border_color="#1D2536")
+            self.movie_mode_btn.configure(fg_color="#171429", border_color="#A78BFA")
+
+        self.bass_slider.set(self.controls.bass_punch * 100.0)
+        self.bass_lbl.configure(text=f"{int(self.controls.bass_punch * 100)}%")
+        self.width_slider.set(self.controls.spatial_width * 100.0)
+        self.width_lbl.configure(text=f"{int(self.controls.spatial_width * 100)}%")
+        self.vocal_slider.set(self.controls.vocal_clarity * 100.0)
+        self.vocal_lbl.configure(text=f"{int(self.controls.vocal_clarity * 100)}%")
+        self.boost_slider.set((self.controls.loudness_boost_db / 18.0) * 100.0)
+        self.boost_lbl.configure(text=f"+{self.controls.loudness_boost_db:.1f} dB")
+        self.dolby_var.set(self.controls.dolby_dialogue)
+        self.night_var.set(self.controls.night_mode)
+
     def _on_auto_toggle(self) -> None:
         self.controls.auto_mode = bool(self.auto_switch.get())
 
@@ -371,6 +438,15 @@ class AdaptiveAudioDashboard:
             self.dolby_var.set(self.controls.dolby_dialogue)
             self.night_var.set(self.controls.night_mode)
             self.cf_var.set(self.controls.headphone_crossfeed)
+            is_movie = self.controls.listening_mode == "movie_atmos"
+            self.music_mode_btn.configure(
+                fg_color="#0F131D" if is_movie else "#121928",
+                border_color="#1D2536" if is_movie else "#38BDF8",
+            )
+            self.movie_mode_btn.configure(
+                fg_color="#171429" if is_movie else "#0F131D",
+                border_color="#A78BFA" if is_movie else "#1D2536",
+            )
             if self.controls.auto_mode:
                 self.auto_switch.select()
             else:

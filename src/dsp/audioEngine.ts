@@ -11,7 +11,56 @@ import {
   blendProfileParams,
 } from './profiles';
 
-export type AudioSourceKind = 'synth_edm' | 'synth_speech' | 'synth_jazz' | 'synth_cinema' | 'synth_rock' | 'file' | 'mic';
+export type AudioSourceKind =
+  | 'synth_edm'
+  | 'synth_speech'
+  | 'synth_jazz'
+  | 'synth_cinema'
+  | 'synth_rock'
+  | 'file'
+  | 'mic'
+  | 'device';
+
+export interface ScannedAudioDevices {
+  inputs: MediaDeviceInfo[];
+  outputs: MediaDeviceInfo[];
+  detectedCableInputId: string;
+  detectedSpeakerOutputId: string;
+  supportsSinkId: boolean;
+}
+
+export async function scanAudioDevices(requestPermission = false): Promise<ScannedAudioDevices> {
+  if (!navigator.mediaDevices?.enumerateDevices) {
+    return { inputs: [], outputs: [], detectedCableInputId: '', detectedSpeakerOutputId: '', supportsSinkId: false };
+  }
+  if (requestPermission && navigator.mediaDevices.getUserMedia) {
+    try {
+      const tmp = await navigator.mediaDevices.getUserMedia({ audio: true });
+      tmp.getTracks().forEach((t) => t.stop());
+    } catch {
+      // Proceed to enumerate whatever labels the browser already allows
+    }
+  }
+  const all = await navigator.mediaDevices.enumerateDevices();
+  const inputs = all.filter(
+    (d) => d.kind === 'audioinput' && d.deviceId !== 'default' && d.deviceId !== 'communications',
+  );
+  const outputs = all.filter(
+    (d) => d.kind === 'audiooutput' && d.deviceId !== 'default' && d.deviceId !== 'communications',
+  );
+  const cableIn = inputs.find((d) => /cable output/i.test(d.label));
+  const realOut = outputs.find((d) => d.deviceId && !/cable/i.test(d.label));
+  const supportsSinkId =
+    typeof AudioContext !== 'undefined' &&
+    'setSinkId' in (AudioContext.prototype as unknown as Record<string, unknown>);
+  return {
+    inputs,
+    outputs,
+    detectedCableInputId: cableIn?.deviceId ?? '',
+    detectedSpeakerOutputId: realOut?.deviceId ?? '',
+    supportsSinkId,
+  };
+}
 
 export interface LiveTelemetry {
   preSpectrumDb: Float32Array; // 32 log-spaced bands
@@ -38,9 +87,9 @@ function makeAsymmetricBassCurve(drive: number): Float32Array<ArrayBuffer> {
   const curve = new Float32Array(buffer);
   for (let i = 0; i < n; i++) {
     const x = (i / (n - 1)) * 2 - 1;
-    const driven = x * (1.6 + drive * 3.4);
+    const driven = x * (1.1 + drive * 1.8);
     const odd = Math.tanh(driven);
-    const even = (0.22 * (driven * driven)) / (1 + Math.abs(driven));
+    const even = (0.14 * (driven * driven)) / (1 + Math.abs(driven));
     curve[i] = Math.max(-1, Math.min(1, odd + even));
   }
   return curve;
@@ -62,12 +111,14 @@ export class WebAudioDspEngine {
   private eqFilters: BiquadFilterNode[] = [];
   private bassDriveNode: WaveShaperNode | null = null;
   private bassBlendGain: GainNode | null = null;
+  private midComp: DynamicsCompressorNode | null = null;
+  private midPresenceFilter: BiquadFilterNode | null = null;
   private midGain: GainNode | null = null;
-  private voxComp: DynamicsCompressorNode | null = null;
-  private voxGain: GainNode | null = null;
   private sideGain: GainNode | null = null;
+  private atmosWetGain: GainNode | null = null;
   private cfGainLR: GainNode | null = null;
   private cfGainRL: GainNode | null = null;
+  private deEssFilter: BiquadFilterNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private hissFilter: BiquadFilterNode | null = null;
   private boostGain: GainNode | null = null;
@@ -87,11 +138,13 @@ export class WebAudioDspEngine {
   private smoothedProbs = [0.16, 0.24, 0.16, 0.14, 0.14, 0.16];
   private agcGainDb = 0;
   private hissSuppressionDb = 0;
+  private dryMatchGain = 1.0;
   private lastInferTime = 0;
 
   private preFreqBuf = new Float32Array(1024);
   private postFreqBuf = new Float32Array(1024);
   private timeBuf = new Float32Array(2048);
+  private postTimeBuf = new Float32Array(2048);
 
   private currentControls: UserControls;
   private telemetry: LiveTelemetry = {
@@ -224,58 +277,80 @@ export class WebAudioDspEngine {
     sideL.connect(sideHighHp);
     sideR.connect(sideHighHp);
 
+    // Series phase-coherent Dolby-style Mid Dialogue Leveler (NO parallel comb-filtering!)
+    const midComp = ctx.createDynamicsCompressor();
+    midComp.threshold.value = -20;
+    midComp.knee.value = 18;
+    midComp.ratio.value = 2.2;
+    midComp.attack.value = 0.015;
+    midComp.release.value = 0.22;
+    this.midComp = midComp;
+
+    // Gentle, wide-Q musical vocal presence shelf/bell @ 1.8 kHz (warm & natural, zero megaphone honk)
+    const midPresenceFilter = ctx.createBiquadFilter();
+    midPresenceFilter.type = 'peaking';
+    midPresenceFilter.frequency.value = 1800;
+    midPresenceFilter.Q.value = 0.65;
+    midPresenceFilter.gain.value = 1.8;
+    this.midPresenceFilter = midPresenceFilter;
+
     const midGain = ctx.createGain();
     midGain.gain.value = 1.15;
     this.midGain = midGain;
-    midSum.connect(midGain);
 
-    // Dolby-style Center-Channel Dialogue Extractor & Fast Vocal Leveler (280 Hz – 3.8 kHz)
-    // Physically excludes sub-bass rumble (<280 Hz) AND "sss"/hiss (>3.8 kHz)!
-    const voxHp = ctx.createBiquadFilter();
-    voxHp.type = 'highpass';
-    voxHp.frequency.value = 280;
-    voxHp.Q.value = 0.7071;
-    const voxLp = ctx.createBiquadFilter();
-    voxLp.type = 'lowpass';
-    voxLp.frequency.value = 3800;
-    voxLp.Q.value = 0.7071;
-
-    const voxComp = ctx.createDynamicsCompressor();
-    voxComp.threshold.value = -24;
-    voxComp.knee.value = 12;
-    voxComp.ratio.value = 3.6;
-    voxComp.attack.value = 0.004;
-    voxComp.release.value = 0.11;
-    this.voxComp = voxComp;
-
-    const voxGain = ctx.createGain();
-    voxGain.gain.value = 0.9;
-    this.voxGain = voxGain;
-
-    midSum.connect(voxHp);
-    voxHp.connect(voxLp);
-    voxLp.connect(voxComp);
-    voxComp.connect(voxGain);
+    midSum.connect(midComp);
+    midComp.connect(midPresenceFilter);
+    midPresenceFilter.connect(midGain);
 
     const sideGain = ctx.createGain();
-    sideGain.gain.value = 1.1;
+    sideGain.gain.value = 1.05;
     this.sideGain = sideGain;
     sideHighHp.connect(sideGain);
+
+    // Atmos-style 3D virtualization reflections ONLY on the Side channel
+    // (11 ms / 17 ms decorrelated early reflections low-passed at 5.5 kHz so center dialogue stays 100% dry & natural!)
+    const atmosDelayL = ctx.createDelay(0.05);
+    atmosDelayL.delayTime.value = 0.011;
+    const atmosDelayR = ctx.createDelay(0.05);
+    atmosDelayR.delayTime.value = 0.017;
+    const atmosLpL = ctx.createBiquadFilter();
+    atmosLpL.type = 'lowpass';
+    atmosLpL.frequency.value = 5500;
+    atmosLpL.Q.value = 0.6;
+    const atmosLpR = ctx.createBiquadFilter();
+    atmosLpR.type = 'lowpass';
+    atmosLpR.frequency.value = 5500;
+    atmosLpR.Q.value = 0.6;
+    const atmosWetGain = ctx.createGain();
+    atmosWetGain.gain.value = 0;
+    this.atmosWetGain = atmosWetGain;
+
+    sideGain.connect(atmosDelayL);
+    atmosDelayL.connect(atmosLpL);
+    atmosLpL.connect(atmosWetGain);
+
+    sideGain.connect(atmosDelayR);
+    atmosDelayR.connect(atmosLpR);
+    atmosLpR.connect(atmosWetGain);
 
     const sideNeg = ctx.createGain();
     sideNeg.gain.value = -1;
     sideGain.connect(sideNeg);
+
+    const atmosNeg = ctx.createGain();
+    atmosNeg.gain.value = -1;
+    atmosWetGain.connect(atmosNeg);
 
     const decodeScaleL = ctx.createGain();
     decodeScaleL.gain.value = 0.7071;
     const decodeScaleR = ctx.createGain();
     decodeScaleR.gain.value = 0.7071;
     midGain.connect(decodeScaleL);
-    voxGain.connect(decodeScaleL);
     sideGain.connect(decodeScaleL);
+    atmosWetGain.connect(decodeScaleL);
     midGain.connect(decodeScaleR);
-    voxGain.connect(decodeScaleR);
     sideNeg.connect(decodeScaleR);
+    atmosNeg.connect(decodeScaleR);
 
     // Optional Bauer-style Headphone Crossfeed
     const cfFilterL = ctx.createBiquadFilter();
@@ -302,14 +377,21 @@ export class WebAudioDspEngine {
     decodeScaleL.connect(merger, 0, 0);
     decodeScaleR.connect(merger, 0, 1);
 
-    // 5. Anti-Hiss Low-Pass + Crest-aware Compressor + Boost + Clean Brickwall Limiter
-    //    (Replaces static WaveShaper tanh clipping so boosted music has zero fizz/hiss distortion)
+    // 5. Narrow Dynamic De-Esser (6.8 kHz) + Airy Anti-Hiss LP + Compressor + Boost + Clean Limiter
+    const deEssFilter = ctx.createBiquadFilter();
+    deEssFilter.type = 'peaking';
+    deEssFilter.frequency.value = 6800;
+    deEssFilter.Q.value = 3.0;
+    deEssFilter.gain.value = 0;
+    this.deEssFilter = deEssFilter;
+    merger.connect(deEssFilter);
+
     const hissFilter = ctx.createBiquadFilter();
     hissFilter.type = 'lowpass';
-    hissFilter.frequency.value = 16500;
-    hissFilter.Q.value = 0.6;
+    hissFilter.frequency.value = 17500;
+    hissFilter.Q.value = 0.55;
     this.hissFilter = hissFilter;
-    merger.connect(hissFilter);
+    deEssFilter.connect(hissFilter);
 
     const compressor = ctx.createDynamicsCompressor();
     compressor.threshold.value = -16;
@@ -370,31 +452,33 @@ export class WebAudioDspEngine {
           controls.eqUserOffsetDb,
         );
 
-    // Dolby-style Clarity + Anti-Hiss EQ tuning:
-    //  - Cut 250-500 Hz mud so voices sit forward clearly
-    //  - Strong 1-2 kHz vocal body & consonant articulation
-    //  - Dynamically tame 8-16 kHz sibilance ("sss") & hiss when boosted
+    // Natural mastering-grade EQ curve (warm chest, broad vocal clarity, zero megaphone honk)
     const clarity = Math.max(0, Math.min(1, controls.vocalClarity));
     const dolbyBoost = controls.dolbyDialogue ? 1.0 : 0.0;
-    const effClarity = Math.min(1.25, clarity + dolbyBoost * 0.25);
     const boostNorm = Math.max(0, Math.min(1, controls.loudnessBoostDb / 18));
     const deEss = this.hissSuppressionDb;
     this.eqFilters.forEach((f, idx) => {
       let g = blended.eqGainsDb[idx];
-      if (idx === 3) g -= 2.8 * effClarity;                        // 250 Hz de-mud
-      else if (idx === 4) g -= 1.4 * effClarity;                   // 500 Hz de-box
-      else if (idx === 5) g += 2.4 * effClarity;                   // 1 kHz vocal body
-      else if (idx === 6) g += 3.2 * effClarity;                   // 2 kHz crisp articulation
-      else if (idx === 7) g += 0.9 * effClarity - 1.6 * boostNorm; // 4 kHz presence / ear-comfort
-      else if (idx === 8) g -= 2.8 * boostNorm + deEss;            // 8 kHz "sss" de-esser
-      else if (idx === 9) g -= 4.0 * boostNorm + deEss * 1.15;     // 16 kHz hiss killer
+      if (idx === 3) g -= 1.2 * clarity;                           // 250 Hz light mud trim (keep chest warmth!)
+      else if (idx === 4) g -= 0.6 * clarity;                      // 500 Hz gentle boxiness cleanup
+      else if (idx === 5) g += 1.0 * clarity;                      // 1 kHz natural vocal body
+      else if (idx === 6) g += 1.6 * clarity;                      // 2 kHz smooth articulation
+      else if (idx === 7) g += 0.8 * clarity - 1.2 * boostNorm;    // 4 kHz open presence
+      else if (idx === 8) g -= 1.4 * boostNorm + 0.55 * deEss;     // 8 kHz gentle sibilance polish
+      else if (idx === 9) g -= 1.6 * boostNorm + 0.45 * deEss;     // 16 kHz preserve natural air!
       f.gain.setTargetAtTime(Math.max(-15, Math.min(15, g)), now, 0.045);
     });
 
+    if (this.deEssFilter) {
+      // Surgical 6.8 kHz notch ONLY cuts actual "sss" spikes — never dulls natural vocal tone
+      const notchDb = -(boostNorm * 1.4 + deEss * 0.9);
+      this.deEssFilter.gain.setTargetAtTime(Math.max(-6.5, notchDb), now, 0.035);
+    }
+
     if (this.hissFilter) {
-      // Gently roll off harsh digital hiss above 11.5 kHz as boost increases
-      const cutoff = 16500 - boostNorm * 4500 - deEss * 350;
-      this.hissFilter.frequency.setTargetAtTime(Math.max(8500, Math.min(18000, cutoff)), now, 0.06);
+      // Stay airy & realistic (17.5 kHz down to 12.5 kHz max, never underwater 8.5 kHz!)
+      const cutoff = 17500 - boostNorm * 3200 - deEss * 220;
+      this.hissFilter.frequency.setTargetAtTime(Math.max(12500, Math.min(18500, cutoff)), now, 0.06);
     }
 
     const bassAmt = Math.min(1, blended.bassDrive * (0.4 + 1.2 * controls.bassPunch));
@@ -402,32 +486,37 @@ export class WebAudioDspEngine {
     const clarityAmt = Math.min(1, blended.vocalClarity * (0.4 + 1.2 * clarity));
 
     if (this.bassBlendGain) {
-      this.bassBlendGain.gain.setTargetAtTime(bassAmt * 0.42, now, 0.04);
+      this.bassBlendGain.gain.setTargetAtTime(bassAmt * 0.26, now, 0.04);
     }
     if (this.bassDriveNode) {
       this.bassDriveNode.curve = makeAsymmetricBassCurve(bassAmt);
     }
     if (this.sideGain) {
-      // Wide Dolby surround stage, softly tucked by up to 16% when Dialogue Boost is active
-      const sideDuck = controls.dolbyDialogue ? 1.0 - 0.16 * clarity : 1.0;
-      this.sideGain.gain.setTargetAtTime((0.75 + 0.9 * widthAmt) * sideDuck, now, 0.04);
+      // Natural stereo width in Music mode; expansive wraparound in Movie Atmos-Style mode
+      const isMovie = controls.listeningMode === 'movie_atmos';
+      const sideDuck = controls.dolbyDialogue ? 1.0 - 0.08 * clarity : 1.0;
+      const baseWidth = isMovie ? 0.96 + 0.62 * widthAmt : 0.85 + 0.55 * widthAmt;
+      this.sideGain.gain.setTargetAtTime(baseWidth * sideDuck, now, 0.04);
+    }
+    if (this.atmosWetGain) {
+      // Subtle early-reflection surround & height cues strictly in Movie Atmos-Style mode
+      const isMovie = controls.listeningMode === 'movie_atmos';
+      this.atmosWetGain.gain.setTargetAtTime(isMovie ? 0.14 + 0.12 * widthAmt : 0, now, 0.06);
+    }
+    if (this.midPresenceFilter) {
+      // Single phase-coherent broad vocal bell @ 1.8 kHz (+0 to +3.8 dB)
+      const bellDb = 2.4 * clarity + 1.4 * dolbyBoost;
+      this.midPresenceFilter.gain.setTargetAtTime(bellDb, now, 0.05);
     }
     if (this.midGain) {
-      // Stronger center focus (+0 to +4.8 dB) so voices stay anchored dead-center
-      const midTarget = 1.0 + 0.35 * clarityAmt + dolbyBoost * 0.28;
+      // Smooth, natural forward center lift (+0 to +3.8 dB)
+      const midTarget = 1.0 + 0.22 * clarityAmt + dolbyBoost * 0.25;
       this.midGain.gain.setTargetAtTime(midTarget, now, 0.04);
     }
-    if (this.voxGain) {
-      // Isolated 280 Hz–3.8 kHz compressed center dialogue injection (hiss-free & punchy!)
-      const voxTarget = controls.dolbyDialogue
-        ? Math.min(2.15, 0.55 + 1.6 * clarity)
-        : clarity * 0.95;
-      this.voxGain.gain.setTargetAtTime(voxTarget, now, 0.04);
-    }
-    if (this.voxComp) {
-      // More assertive dialogue leveling when Dolby Dialogue mode is enabled
-      this.voxComp.threshold.setTargetAtTime(controls.dolbyDialogue ? -26 : -20, now, 0.05);
-      this.voxComp.ratio.setTargetAtTime(controls.dolbyDialogue ? 4.0 : 2.6, now, 0.05);
+    if (this.midComp) {
+      // Musical opto-style series vocal leveling — zero phasing!
+      this.midComp.threshold.setTargetAtTime(controls.dolbyDialogue ? -21 : -16, now, 0.06);
+      this.midComp.ratio.setTargetAtTime(controls.dolbyDialogue ? 2.4 : 1.5, now, 0.06);
     }
     if (this.cfGainLR && this.cfGainRL) {
       const cfLevel = controls.headphoneCrossfeed ? 0.16 : 0;
@@ -450,7 +539,7 @@ export class WebAudioDspEngine {
     }
     if (this.bypassWet && this.bypassDry) {
       this.bypassWet.gain.setTargetAtTime(controls.bypass ? 0 : 1, now, 0.02);
-      this.bypassDry.gain.setTargetAtTime(controls.bypass ? 1.0 : 0, now, 0.02);
+      this.bypassDry.gain.setTargetAtTime(controls.bypass ? this.dryMatchGain : 0, now, 0.02);
     }
 
     this.telemetry.blendedEqDb = blended.eqGainsDb;
@@ -725,6 +814,42 @@ export class WebAudioDspEngine {
     this.isRunning = true;
   }
 
+  public async setOutputDevice(outputDeviceId: string): Promise<boolean> {
+    const ctx = this.ensureContext() as AudioContext & { setSinkId?: (id: string) => Promise<void> };
+    if (typeof ctx.setSinkId !== 'function') return false;
+    try {
+      await ctx.setSinkId(outputDeviceId || '');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public async startDeviceInput(inputDeviceId?: string, outputDeviceId?: string): Promise<void> {
+    this.stopSource();
+    const ctx = this.ensureContext();
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+    if (outputDeviceId !== undefined) {
+      await this.setOutputDevice(outputDeviceId);
+    }
+    const audioConstraints: MediaTrackConstraints = {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+      channelCount: 2,
+    };
+    if (inputDeviceId) {
+      audioConstraints.deviceId = { exact: inputDeviceId };
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+    this.micStream = stream;
+    this.micNode = ctx.createMediaStreamSource(stream);
+    this.micNode.connect(this.inputBus!);
+    this.isRunning = true;
+  }
+
   private downsample32Bands(freqDb: Float32Array, out: Float32Array): void {
     const nyquist = SAMPLE_RATE * 0.5;
     const minHz = 30;
@@ -768,6 +893,18 @@ export class WebAudioDspEngine {
     this.telemetry.crestDb = crestDb;
     this.telemetry.compressorGrDb = this.compressor ? this.compressor.reduction : 0;
     this.telemetry.limiterGrDb = this.limiter ? this.limiter.reduction : 0;
+
+    // Loudness-match dry bypass path to enhanced output RMS for honest A/B testing
+    if (!this.currentControls.bypass && rms > 1e-4) {
+      this.postAnalyser.getFloatTimeDomainData(this.postTimeBuf);
+      let postSq = 0;
+      for (let i = 0; i < this.postTimeBuf.length; i++) postSq += this.postTimeBuf[i] * this.postTimeBuf[i];
+      const postRms = Math.sqrt(postSq / this.postTimeBuf.length + 1e-12);
+      const ratio = Math.min(3.0, Math.max(0.3, postRms / rms));
+      this.dryMatchGain = this.dryMatchGain * 0.92 + 0.08 * ratio;
+    } else if (this.currentControls.bypass && this.bypassDry && this.ctx) {
+      this.bypassDry.gain.setTargetAtTime(this.dryMatchGain, this.ctx.currentTime, 0.04);
+    }
 
     // Run 500 ms AI spectral inference
     const nowMs = performance.now();
@@ -868,8 +1005,13 @@ export class WebAudioDspEngine {
       }
       if (this.hissFilter && this.ctx) {
         const boostNorm = Math.max(0, Math.min(1, this.currentControls.loudnessBoostDb / 18));
-        const cutoff = 16500 - boostNorm * 4500 - this.hissSuppressionDb * 350;
-        this.hissFilter.frequency.setTargetAtTime(Math.max(8500, Math.min(18000, cutoff)), this.ctx.currentTime, 0.06);
+        const cutoff = 17500 - boostNorm * 3200 - this.hissSuppressionDb * 220;
+        this.hissFilter.frequency.setTargetAtTime(Math.max(12500, Math.min(18500, cutoff)), this.ctx.currentTime, 0.06);
+      }
+      if (this.deEssFilter && this.ctx) {
+        const boostNorm = Math.max(0, Math.min(1, this.currentControls.loudnessBoostDb / 18));
+        const notchDb = -(boostNorm * 1.4 + this.hissSuppressionDb * 0.9);
+        this.deEssFilter.gain.setTargetAtTime(Math.max(-6.5, notchDb), this.ctx.currentTime, 0.035);
       }
       this.telemetry.limiterGrDb = this.limiter ? this.limiter.reduction : 0;
     }

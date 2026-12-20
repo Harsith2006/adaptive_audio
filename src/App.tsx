@@ -23,10 +23,13 @@ import {
 import {
   AudioSourceKind,
   LiveTelemetry,
+  ScannedAudioDevices,
   WebAudioDspEngine,
+  scanAudioDevices,
 } from './dsp/audioEngine';
 import {
   DEFAULT_CONTROLS,
+  ListeningMode,
   PROFILES,
   UserControls,
   blendProfileParams,
@@ -81,6 +84,18 @@ export default function App() {
   const [surroundEnabled, setSurroundEnabled] = useState(true);
   const [vocalEnabled, setVocalEnabled] = useState(true);
   const [boostEnabled, setBoostEnabled] = useState(false);
+
+  // Live VB-Cable / Windows speaker routing state (Chrome / Edge)
+  const [deviceList, setDeviceList] = useState<ScannedAudioDevices>({
+    inputs: [],
+    outputs: [],
+    detectedCableInputId: '',
+    detectedSpeakerOutputId: '',
+    supportsSinkId: false,
+  });
+  const [selectedInputId, setSelectedInputId] = useState('');
+  const [selectedOutputId, setSelectedOutputId] = useState('');
+  const [scanningDevices, setScanningDevices] = useState(false);
 
   const engineRef = useRef<WebAudioDspEngine | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -198,6 +213,83 @@ export default function App() {
     setSourceError(null);
   };
 
+  const handleScanDevices = async (requestPermission = true) => {
+    setScanningDevices(true);
+    setSourceError(null);
+    try {
+      const scanned = await scanAudioDevices(requestPermission);
+      setDeviceList(scanned);
+      if (scanned.detectedCableInputId && !selectedInputId) {
+        setSelectedInputId(scanned.detectedCableInputId);
+      }
+      if (scanned.detectedSpeakerOutputId && !selectedOutputId) {
+        setSelectedOutputId(scanned.detectedSpeakerOutputId);
+      }
+    } catch {
+      setSourceError('Could not scan audio devices in this browser.');
+    } finally {
+      setScanningDevices(false);
+    }
+  };
+
+  const selectedOutputIsCable = deviceList.outputs.some(
+    (d) => d.deviceId === selectedOutputId && /cable/i.test(d.label),
+  );
+
+  const handleStartLiveDevice = async () => {
+    setSourceError(null);
+    if (selectedOutputIsCable) {
+      setSourceError('Pick your real speakers or headphones as Output (never VB-Cable) to prevent feedback.');
+      return;
+    }
+    try {
+      await engineRef.current?.startDeviceInput(
+        selectedInputId || undefined,
+        selectedOutputId || undefined,
+      );
+      setActiveSource('device');
+      // Refresh labels after permission is granted
+      const scanned = await scanAudioDevices(false);
+      setDeviceList(scanned);
+    } catch (err) {
+      setSourceError(err instanceof Error ? err.message : 'Could not open selected audio input.');
+    }
+  };
+
+  const handleSelectListeningMode = (mode: ListeningMode) => {
+    if (mode === 'music') {
+      setBassEnabled(true);
+      setSurroundEnabled(true);
+      setVocalEnabled(true);
+      setControls((prev) => ({
+        ...prev,
+        listeningMode: 'music',
+        autoMode: true,
+        bassPunch: 0.62,
+        spatialWidth: 0.58,
+        vocalClarity: 0.5,
+        dolbyDialogue: false,
+      }));
+    } else {
+      setBassEnabled(true);
+      setSurroundEnabled(true);
+      setVocalEnabled(true);
+      setBoostEnabled(true);
+      setControls((prev) => ({
+        ...prev,
+        listeningMode: 'movie_atmos',
+        autoMode: false,
+        manualProfileIndex: 5, // Movie / Cinematic
+        bassPunch: 0.68,
+        spatialWidth: 0.85,
+        vocalClarity: 0.72,
+        dolbyDialogue: true,
+        nightMode: true,
+        loudnessBoostDb: Math.max(prev.loudnessBoostDb, 6),
+      }));
+    }
+  };
+
   const handleSelectProfile = (idx: number) => {
     setControls((prev) => ({
       ...prev,
@@ -222,6 +314,10 @@ export default function App() {
       try {
         const parsed = JSON.parse(String(reader.result));
         setControls((prev) => ({
+          listeningMode:
+            parsed.listeningMode === 'movie_atmos' || parsed.listeningMode === 'music'
+              ? parsed.listeningMode
+              : prev.listeningMode,
           autoMode: typeof parsed.autoMode === 'boolean' ? parsed.autoMode : prev.autoMode,
           manualProfileIndex:
             typeof parsed.manualProfileIndex === 'number'
@@ -381,12 +477,91 @@ export default function App() {
       <main className="flex-1 min-w-0 max-w-[1320px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 lg:py-8 pb-24 lg:pb-8 space-y-5 lg:space-y-6">
         {tab === 'audio' && (
           <>
+            {/* 2 Primary Mode Cards: Music vs Movie (Dolby Atmos-Style) */}
+            <section className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                onClick={() => handleSelectListeningMode('music')}
+                className={`rounded-2xl border p-4 sm:p-5 text-left transition-all cursor-pointer flex items-center justify-between gap-4 ${
+                  controls.listeningMode === 'music'
+                    ? 'bg-[#121928] border-[#38BDF8] shadow-[0_0_26px_rgba(56,189,248,0.14)]'
+                    : 'bg-[#0F131D] border-[#1D2536] hover:border-[#2B3854]'
+                }`}
+              >
+                <div className="flex items-center gap-3.5">
+                  <div
+                    className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
+                      controls.listeningMode === 'music'
+                        ? 'bg-[#38BDF8]/20 text-[#38BDF8]'
+                        : 'bg-[#171E2E] text-slate-400'
+                    }`}
+                  >
+                    <Music className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="font-display text-base font-semibold text-white">
+                      Music Mode
+                    </div>
+                    <div className="text-xs text-slate-400">
+                      Natural hi-fi stereo, punchy bass &amp; Auto-AI genre tuning
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className={`text-xs font-semibold shrink-0 ${
+                    controls.listeningMode === 'music' ? 'text-[#38BDF8]' : 'text-slate-500'
+                  }`}
+                >
+                  {controls.listeningMode === 'music' ? 'ACTIVE' : 'SELECT'}
+                </span>
+              </button>
+
+              <button
+                onClick={() => handleSelectListeningMode('movie_atmos')}
+                className={`rounded-2xl border p-4 sm:p-5 text-left transition-all cursor-pointer flex items-center justify-between gap-4 ${
+                  controls.listeningMode === 'movie_atmos'
+                    ? 'bg-[#171429] border-[#A78BFA] shadow-[0_0_26px_rgba(167,139,250,0.18)]'
+                    : 'bg-[#0F131D] border-[#1D2536] hover:border-[#2B3854]'
+                }`}
+              >
+                <div className="flex items-center gap-3.5">
+                  <div
+                    className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
+                      controls.listeningMode === 'movie_atmos'
+                        ? 'bg-[#A78BFA]/20 text-[#A78BFA]'
+                        : 'bg-[#171E2E] text-slate-400'
+                    }`}
+                  >
+                    <Film className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="font-display text-base font-semibold text-white">
+                      Movie · Atmos-Style 3D
+                    </div>
+                    <div className="text-xs text-slate-400">
+                      Spatial wraparound reflections, center voice lock &amp; quiet-scene lift
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className={`text-xs font-semibold shrink-0 ${
+                    controls.listeningMode === 'movie_atmos' ? 'text-[#A78BFA]' : 'text-slate-500'
+                  }`}
+                >
+                  {controls.listeningMode === 'movie_atmos' ? 'ACTIVE' : 'SELECT'}
+                </span>
+              </button>
+            </section>
+
             {/* Hero Active Profile Stage */}
             <section className="audio-stage-glow rounded-3xl border border-[#1F2940] p-6 sm:p-7 flex flex-col md:flex-row md:items-center justify-between gap-6">
               <div className="space-y-2 max-w-xl">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
                   <span className="font-medium text-slate-200">
-                    {controls.autoMode ? 'Smart Auto-AI Active' : 'Custom Manual Profile'}
+                    {controls.listeningMode === 'movie_atmos'
+                      ? 'Atmos-Style 3D Virtualization'
+                      : controls.autoMode
+                        ? 'Smart Auto-AI Active'
+                        : 'Custom Manual Profile'}
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>48 kHz Stereo</span>
@@ -404,6 +579,14 @@ export default function App() {
 
               <div className="flex flex-wrap items-center gap-3 shrink-0">
                 <button
+                  onClick={() => setTab('test')}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full text-xs font-semibold border border-[#25314B] bg-[#101521] text-slate-200 hover:border-[#38BDF8] transition-all cursor-pointer"
+                >
+                  <Volume2 className="w-3.5 h-3.5 text-[#38BDF8]" />
+                  {activeSource === 'device' ? 'PC Speakers: LIVE' : 'Connect PC Speakers'}
+                </button>
+
+                <button
                   onClick={() =>
                     setControls((c) => {
                       const nextDolby = !c.dolbyDialogue;
@@ -411,7 +594,7 @@ export default function App() {
                       return {
                         ...c,
                         dolbyDialogue: nextDolby,
-                        vocalClarity: nextDolby ? Math.max(c.vocalClarity, 0.78) : c.vocalClarity,
+                        vocalClarity: nextDolby ? Math.max(c.vocalClarity, 0.72) : c.vocalClarity,
                       };
                     })
                   }
@@ -422,7 +605,7 @@ export default function App() {
                   }`}
                 >
                   <Mic className="w-3.5 h-3.5" />
-                  {controls.dolbyDialogue && vocalEnabled ? 'Dolby-Style Voice: ON' : 'Dolby-Style Voice'}
+                  {controls.dolbyDialogue && vocalEnabled ? 'Dialogue Lift: ON' : 'Dialogue Lift'}
                 </button>
 
                 <button
@@ -443,11 +626,11 @@ export default function App() {
                     className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-semibold bg-[#F59E0B] text-[#080A10] hover:bg-[#FBBF24] transition-colors cursor-pointer"
                   >
                     <Square className="w-3.5 h-3.5 fill-current" />
-                    Stop Preview
+                    Stop Audio
                   </button>
                 ) : (
                   <button
-                    onClick={() => handleStartSynth('synth_edm')}
+                    onClick={() => handleStartSynth(controls.listeningMode === 'movie_atmos' ? 'synth_cinema' : 'synth_edm')}
                     className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-semibold bg-white text-[#080A10] hover:bg-slate-200 transition-colors cursor-pointer"
                   >
                     <Play className="w-3.5 h-3.5 fill-current" />
@@ -566,7 +749,7 @@ export default function App() {
                 />
                 <RotaryDial
                   label="Voice Clarity"
-                  description="Center dialogue boost (280 Hz–3.8 kHz, hiss-free)"
+                  description="Natural center dialogue & warm presence"
                   value={Math.round(controls.vocalClarity * 100)}
                   defaultValue={65}
                   accent="#34D399"
@@ -732,6 +915,100 @@ export default function App() {
                 {sourceError}
               </div>
             )}
+
+            {/* Live Windows Speakers / VB-Cable Browser Routing (Chrome / Edge) */}
+            <section className="rounded-3xl border border-[#1F2940] bg-[#0F131D] p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-lg font-medium text-white">
+                    Live Windows Speakers (VB-Cable in Browser)
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Set Windows default playback to <span className="text-slate-200">CABLE Input</span>, choose{' '}
+                    <span className="text-slate-200">CABLE Output</span> as input and your real speakers as output.
+                  </p>
+                </div>
+                <button
+                  onClick={() => handleScanDevices(true)}
+                  disabled={scanningDevices}
+                  className="px-3.5 py-2 rounded-full text-xs font-semibold bg-[#141C2E] border border-[#25314B] text-slate-200 hover:border-[#38BDF8] cursor-pointer disabled:opacity-60"
+                >
+                  {scanningDevices ? 'Scanning...' : 'Scan Audio Devices'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <label className="space-y-1.5 text-xs text-slate-400 block">
+                  <span>Input Device (pick CABLE Output)</span>
+                  <select
+                    value={selectedInputId}
+                    onChange={(e) => setSelectedInputId(e.target.value)}
+                    className="w-full rounded-xl bg-[#0A0D14] border border-[#243047] px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-[#38BDF8]"
+                  >
+                    <option value="">Default Input Device</option>
+                    {deviceList.inputs.map((d) => (
+                      <option key={d.deviceId} value={d.deviceId}>
+                        {d.label || `Audio Input (${d.deviceId.slice(0, 6)})`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="space-y-1.5 text-xs text-slate-400 block">
+                  <span>Output Device (pick real Speakers / Headphones)</span>
+                  <select
+                    value={selectedOutputId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setSelectedOutputId(nextId);
+                      if (activeSource === 'device' && !deviceList.outputs.some((d) => d.deviceId === nextId && /cable/i.test(d.label))) {
+                        engineRef.current?.setOutputDevice(nextId);
+                      }
+                    }}
+                    className="w-full rounded-xl bg-[#0A0D14] border border-[#243047] px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-[#38BDF8]"
+                  >
+                    <option value="">Default Speaker Output</option>
+                    {deviceList.outputs.map((d) => (
+                      <option key={d.deviceId} value={d.deviceId}>
+                        {d.label || `Audio Output (${d.deviceId.slice(0, 6)})`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              {selectedOutputIsCable && (
+                <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+                  Warning: Never select VB-Cable as Output—pick your physical speakers or headphones to prevent an audio feedback loop.
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <span className="text-xs text-slate-400">
+                  {deviceList.supportsSinkId
+                    ? 'Direct speaker switching supported in this browser (Chrome/Edge).'
+                    : 'Use your system default output on Safari/Firefox, or Chrome/Edge for device switching.'}
+                </span>
+                {activeSource === 'device' ? (
+                  <button
+                    onClick={handleStop}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-semibold bg-[#F59E0B] text-[#080A10] cursor-pointer"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                    Stop Live Routing
+                  </button>
+                ) : (
+                  <button
+                    onClick={handleStartLiveDevice}
+                    disabled={selectedOutputIsCable}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-semibold bg-[#38BDF8] text-[#080A10] hover:brightness-110 cursor-pointer disabled:opacity-50"
+                  >
+                    <Volume2 className="w-3.5 h-3.5" />
+                    Start Live PC Audio
+                  </button>
+                )}
+              </div>
+            </section>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {SYNTH_SOURCES.map((src) => {

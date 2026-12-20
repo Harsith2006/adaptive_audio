@@ -143,9 +143,9 @@ class DynamicsProcessor:
         sum_sq = 0.0
         block_peak = 0.0
 
-        # Dynamic anti-hiss low-pass cutoff (16.5 kHz down to 8.5 kHz as boost/sibilance rise)
+        # Airy dynamic anti-hiss low-pass (17.5 kHz down to 12.5 kHz max — preserves natural breath!)
         boost_norm = self.boost_db / 18.0
-        hiss_fc = max(8500.0, min(18000.0, 16500.0 - 4500.0 * boost_norm - 350.0 * self.sib_cut_db))
+        hiss_fc = max(12500.0, min(18500.0, 17500.0 - 3200.0 * boost_norm - 220.0 * self.sib_cut_db))
         hw = 2.0 * math.pi * hiss_fc / self.sample_rate
         hiss_lp = self._hiss_lp
         hiss_lp.alpha = hw / (hw + 1.0)

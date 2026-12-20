@@ -97,13 +97,16 @@ export const PROFILES: AudioProfile[] = [
   },
 ];
 
+export type ListeningMode = 'music' | 'movie_atmos';
+
 export interface UserControls {
+  listeningMode: ListeningMode;
   autoMode: boolean;
   manualProfileIndex: number;
   bassPunch: number; // 0..1
   spatialWidth: number; // 0..1
   vocalClarity: number; // 0..1
-  dolbyDialogue: boolean; // Center-channel 280 Hz–3.8 kHz dialogue extractor & leveler
+  dolbyDialogue: boolean; // Center-channel series opto leveler & warm presence
   loudnessBoostDb: number; // 0..18 dB quiet-movie makeup boost
   nightMode: boolean;
   headphoneCrossfeed: boolean;
@@ -112,12 +115,13 @@ export interface UserControls {
 }
 
 export const DEFAULT_CONTROLS: UserControls = {
+  listeningMode: 'music',
   autoMode: true,
   manualProfileIndex: 0,
-  bassPunch: 0.55,
-  spatialWidth: 0.55,
-  vocalClarity: 0.65,
-  dolbyDialogue: true,
+  bassPunch: 0.62,
+  spatialWidth: 0.58,
+  vocalClarity: 0.5,
+  dolbyDialogue: false,
   loudnessBoostDb: 0,
   nightMode: false,
   headphoneCrossfeed: false,
