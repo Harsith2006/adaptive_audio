@@ -33,80 +33,137 @@ export const PROFILES: AudioProfile[] = [
     id: 'bass',
     name: 'Bass / Hip-Hop / EDM',
     shortName: 'Bass / EDM',
-    eqGainsDb: [5.5, 5.0, 3.0, 0.5, -1.5, -0.5, 1.0, 2.5, 3.0, 2.0],
-    bassDrive: 0.72,
-    spatialWidth: 0.58,
-    vocalClarity: 0.35,
-    compressionAmount: 0.45,
-    description: 'Punchy sub-harmonic lift, tight mono bass, scooped low-mids.',
+    eqGainsDb: [1.5, 3.2, 2.8, 0.2, -0.8, 0.0, 0.8, 1.4, 1.6, 1.0],
+    bassDrive: 0.65,
+    spatialWidth: 0.52,
+    vocalClarity: 0.42,
+    compressionAmount: 0.4,
+    description: 'Tight punchy bass without eating headroom, clean balanced highs.',
   },
   {
     id: 'pop',
     name: 'Pop / Electronic',
     shortName: 'Pop / Elec',
-    eqGainsDb: [2.5, 3.0, 1.5, 0.0, -0.5, 0.5, 1.5, 2.5, 3.0, 2.5],
-    bassDrive: 0.48,
-    spatialWidth: 0.62,
-    vocalClarity: 0.55,
-    compressionAmount: 0.5,
-    description: 'Balanced commercial smile curve with crisp top-end air.',
+    eqGainsDb: [0.8, 2.2, 1.8, 0.0, -0.4, 0.4, 1.0, 1.4, 1.6, 1.2],
+    bassDrive: 0.45,
+    spatialWidth: 0.56,
+    vocalClarity: 0.52,
+    compressionAmount: 0.42,
+    description: 'Warm, clear studio balance with smooth non-fatiguing air.',
   },
   {
     id: 'jazz',
     name: 'Jazz / Acoustic / Classical',
     shortName: 'Jazz / Acoustic',
-    eqGainsDb: [1.0, 1.2, 0.5, 0.5, 0.0, 0.5, 1.0, 1.2, 1.8, 2.2],
-    bassDrive: 0.18,
-    spatialWidth: 0.74,
+    eqGainsDb: [0.0, 0.8, 0.6, 0.2, 0.0, 0.4, 0.8, 0.8, 1.0, 1.2],
+    bassDrive: 0.16,
+    spatialWidth: 0.64,
     vocalClarity: 0.42,
-    compressionAmount: 0.15,
-    description: 'Natural dynamic headroom, wide acoustic stage, delicate air.',
+    compressionAmount: 0.18,
+    description: 'Open natural headroom, authentic acoustic stage, gentle sheen.',
   },
   {
     id: 'rock',
     name: 'Rock / Metal',
     shortName: 'Rock / Metal',
-    eqGainsDb: [3.0, 2.5, 1.5, -1.0, -2.0, 0.5, 2.5, 3.0, 2.0, 1.0],
-    bassDrive: 0.42,
-    spatialWidth: 0.55,
-    vocalClarity: 0.6,
-    compressionAmount: 0.55,
-    description: 'Forward guitar bite, controlled low-mid mud, punchy snare.',
+    eqGainsDb: [0.8, 2.0, 1.6, -0.6, -1.0, 0.6, 1.6, 1.6, 1.0, 0.6],
+    bassDrive: 0.38,
+    spatialWidth: 0.52,
+    vocalClarity: 0.55,
+    compressionAmount: 0.45,
+    description: 'Crisp guitar energy, clean low-mids, controlled snare punch.',
   },
   {
     id: 'speech',
     name: 'Speech / Podcast / Dialogue',
     shortName: 'Speech / Pod',
-    eqGainsDb: [-4.0, -3.5, -1.5, -0.5, 1.0, 3.5, 4.0, 2.5, 0.5, -1.0],
-    bassDrive: 0.05,
-    spatialWidth: 0.12,
-    vocalClarity: 0.92,
-    compressionAmount: 0.68,
-    description: 'Isolated center voice boost with steady, hiss-free clarity.',
+    eqGainsDb: [-3.5, -2.5, -0.8, 0.0, 0.4, 1.6, 2.2, 1.0, -0.2, -0.8],
+    bassDrive: 0.0,
+    spatialWidth: 0.18,
+    vocalClarity: 0.85,
+    compressionAmount: 0.55,
+    description: 'Warm, intimate center voice clarity without harshness or rumble.',
   },
   {
     id: 'movie',
     name: 'Movie / Cinematic',
     shortName: 'Cinematic',
-    eqGainsDb: [4.5, 4.0, 2.0, 0.0, -1.0, 1.5, 2.5, 2.0, 2.5, 2.0],
-    bassDrive: 0.64,
-    spatialWidth: 0.82,
-    vocalClarity: 0.78,
-    compressionAmount: 0.58,
-    description: 'Dolby-style surround width with strong center dialogue lock.',
+    eqGainsDb: [1.5, 2.8, 2.0, 0.0, -0.5, 1.0, 1.8, 1.2, 1.2, 1.0],
+    bassDrive: 0.55,
+    spatialWidth: 0.72,
+    vocalClarity: 0.72,
+    compressionAmount: 0.48,
+    description: 'Spacious Atmos-style 3D room width with locked natural dialogue.',
   },
 ];
 
 export type ListeningMode = 'music' | 'movie_atmos';
+export type OutputProfile = 'laptop' | 'headphones' | 'speakers';
+
+export interface OutputProfileConfig {
+  id: OutputProfile;
+  label: string;
+  shortLabel: string;
+  hpfHz: number;
+  description: string;
+  /** Three subtle series compensation peaking filters (Hz, Q, gain dB) */
+  compFilters: [
+    { freqHz: number; q: number; gainDb: number },
+    { freqHz: number; q: number; gainDb: number },
+    { freqHz: number; q: number; gainDb: number },
+  ];
+}
+
+export const OUTPUT_PROFILES: Record<OutputProfile, OutputProfileConfig> = {
+  laptop: {
+    id: 'laptop',
+    label: 'Laptop Speakers',
+    shortLabel: 'Laptop',
+    hpfHz: 75.0,
+    description: 'Protects tiny drivers below 75 Hz and tames 650 Hz / 2.8 kHz cabinet harshness.',
+    compFilters: [
+      { freqHz: 125, q: 1.1, gainDb: 1.5 },
+      { freqHz: 650, q: 1.8, gainDb: -2.4 },
+      { freqHz: 2800, q: 2.2, gainDb: -1.4 },
+    ],
+  },
+  headphones: {
+    id: 'headphones',
+    label: 'Headphones / IEMs',
+    shortLabel: 'Headphones',
+    hpfHz: 30.0,
+    description: 'Full 30 Hz sub extension with gentle 3.5 kHz ear-canal fatigue polish.',
+    compFilters: [
+      { freqHz: 55, q: 0.9, gainDb: 0.8 },
+      { freqHz: 1000, q: 1.0, gainDb: 0.0 },
+      { freqHz: 3500, q: 1.6, gainDb: -1.2 },
+    ],
+  },
+  speakers: {
+    id: 'speakers',
+    label: 'External Speakers',
+    shortLabel: 'Speakers',
+    hpfHz: 35.0,
+    description: 'Flat neutral studio reference for desktop monitors and external speakers.',
+    compFilters: [
+      { freqHz: 100, q: 1.0, gainDb: 0.0 },
+      { freqHz: 800, q: 1.0, gainDb: 0.0 },
+      { freqHz: 3000, q: 1.0, gainDb: 0.0 },
+    ],
+  },
+};
 
 export interface UserControls {
   listeningMode: ListeningMode;
+  outputProfile: OutputProfile;
   autoMode: boolean;
   manualProfileIndex: number;
   bassPunch: number; // 0..1
   spatialWidth: number; // 0..1
   vocalClarity: number; // 0..1
   dolbyDialogue: boolean; // Center-channel series opto leveler & warm presence
+  dynamicLoudness: boolean; // Fletcher-Munson ISO 226 dynamic equal-loudness contour
+  fastDeess: boolean; // Fast per-block dynamic 6.8 kHz de-esser & 3.4 kHz resonance tamer
   loudnessBoostDb: number; // 0..18 dB quiet-movie makeup boost
   nightMode: boolean;
   headphoneCrossfeed: boolean;
@@ -116,18 +173,129 @@ export interface UserControls {
 
 export const DEFAULT_CONTROLS: UserControls = {
   listeningMode: 'music',
+  outputProfile: 'speakers',
   autoMode: true,
   manualProfileIndex: 0,
   bassPunch: 0.62,
   spatialWidth: 0.58,
   vocalClarity: 0.5,
   dolbyDialogue: false,
+  dynamicLoudness: true,
+  fastDeess: true,
   loudnessBoostDb: 0,
   nightMode: false,
   headphoneCrossfeed: false,
   bypass: false,
   eqUserOffsetDb: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
 };
+
+/**
+ * Parses AutoEQ / Equalizer APO text files into 10 ISO octave EQ band offsets (dB).
+ * Supports:
+ *   1. `GraphicEQ: 20 -2.1; 25 -1.8; ...`
+ *   2. `Filter N: ON PK Fc 1200 Hz Gain -2.5 dB Q 1.41`
+ *   3. Plain `freq gain` pairs (space, tab, or comma separated)
+ */
+export function parseAutoEqTo10BandOffsets(
+  rawText: string,
+): { offsetsDb: number[]; pointsCount: number; sourceLabel: string } | null {
+  const text = rawText.trim();
+  if (!text) return null;
+
+  // Case 1: GraphicEQ: f1 g1; f2 g2; ...
+  const graphicMatch = text.match(/GraphicEQ:\s*([^\r\n]+)/i);
+  if (graphicMatch) {
+    const pts: Array<{ f: number; g: number }> = [];
+    for (const seg of graphicMatch[1].split(';')) {
+      const m = seg.trim().match(/^([0-9.]+)\s+([-+]?[0-9.]+)$/);
+      if (m) {
+        const f = parseFloat(m[1]);
+        const g = parseFloat(m[2]);
+        if (Number.isFinite(f) && f > 0 && Number.isFinite(g)) pts.push({ f, g });
+      }
+    }
+    if (pts.length >= 2) {
+      pts.sort((a, b) => a.f - b.f);
+      const offsetsDb = EQ_BANDS_HZ.map((fc) => {
+        const logFc = Math.log10(fc);
+        if (fc <= pts[0].f) return Math.max(-12, Math.min(12, Number(pts[0].g.toFixed(1))));
+        const last = pts[pts.length - 1];
+        if (fc >= last.f) return Math.max(-12, Math.min(12, Number(last.g.toFixed(1))));
+        for (let i = 0; i < pts.length - 1; i++) {
+          if (fc >= pts[i].f && fc <= pts[i + 1].f) {
+            const x0 = Math.log10(pts[i].f);
+            const x1 = Math.log10(pts[i + 1].f);
+            const t = x1 > x0 ? (logFc - x0) / (x1 - x0) : 0;
+            const val = pts[i].g + t * (pts[i + 1].g - pts[i].g);
+            return Math.max(-12, Math.min(12, Number(val.toFixed(1))));
+          }
+        }
+        return 0;
+      });
+      return { offsetsDb, pointsCount: pts.length, sourceLabel: 'GraphicEQ' };
+    }
+  }
+
+  // Case 2: Equalizer APO parametric Filter lines
+  const filterRegex = /Filter\s+\d+:\s*ON\s+(PK|LS|HS|LP|HP|PEAKING|LSC|HSC)\s+Fc\s+([0-9.]+)\s*Hz\s+Gain\s+([-+]?[0-9.]+)\s*dB(?:\s+Q\s+([0-9.]+))?/gi;
+  const filters: Array<{ f: number; g: number; q: number }> = [];
+  let fm: RegExpExecArray | null;
+  while ((fm = filterRegex.exec(text)) !== null) {
+    const f = parseFloat(fm[2]);
+    const g = parseFloat(fm[3]);
+    const q = fm[4] ? Math.max(0.25, parseFloat(fm[4])) : EQ_DEFAULT_Q;
+    if (Number.isFinite(f) && f > 0 && Number.isFinite(g)) {
+      filters.push({ f, g, q });
+    }
+  }
+  if (filters.length > 0) {
+    const offsetsDb = EQ_BANDS_HZ.map((fc) => {
+      let sum = 0;
+      for (const flt of filters) {
+        const coeffs = computePeakingCoeffs(flt.f, flt.g, flt.q, SAMPLE_RATE);
+        sum += evalBiquadMagnitudeDb(coeffs, fc, SAMPLE_RATE);
+      }
+      return Math.max(-12, Math.min(12, Number(sum.toFixed(1))));
+    });
+    return { offsetsDb, pointsCount: filters.length, sourceLabel: 'Parametric EQ' };
+  }
+
+  // Case 3: Plain freq,gain lines
+  const pts: Array<{ f: number; g: number }> = [];
+  for (const line of text.split(/\r?\n/)) {
+    const clean = line.trim();
+    if (!clean || clean.startsWith('#') || clean.startsWith('//')) continue;
+    const m = clean.match(/^([0-9.]+)[\s,;]+([-+]?[0-9.]+)$/);
+    if (m) {
+      const f = parseFloat(m[1]);
+      const g = parseFloat(m[2]);
+      if (Number.isFinite(f) && f >= 10 && f <= 24000 && Number.isFinite(g)) {
+        pts.push({ f, g });
+      }
+    }
+  }
+  if (pts.length >= 2) {
+    pts.sort((a, b) => a.f - b.f);
+    const offsetsDb = EQ_BANDS_HZ.map((fc) => {
+      const logFc = Math.log10(fc);
+      if (fc <= pts[0].f) return Math.max(-12, Math.min(12, Number(pts[0].g.toFixed(1))));
+      const last = pts[pts.length - 1];
+      if (fc >= last.f) return Math.max(-12, Math.min(12, Number(last.g.toFixed(1))));
+      for (let i = 0; i < pts.length - 1; i++) {
+        if (fc >= pts[i].f && fc <= pts[i + 1].f) {
+          const x0 = Math.log10(pts[i].f);
+          const x1 = Math.log10(pts[i + 1].f);
+          const t = x1 > x0 ? (logFc - x0) / (x1 - x0) : 0;
+          return Math.max(-12, Math.min(12, Number((pts[i].g + t * (pts[i + 1].g - pts[i].g)).toFixed(1))));
+        }
+      }
+      return 0;
+    });
+    return { offsetsDb, pointsCount: pts.length, sourceLabel: 'Frequency Table' };
+  }
+
+  return null;
+}
 
 export interface BiquadCoeffs {
   b0: number;

@@ -1,0 +1,7 @@
+numpy
+scipy
+sounddevice
+customtkinter
+soundfile
+miniaudio
+matplotlib

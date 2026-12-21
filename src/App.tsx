@@ -30,9 +30,12 @@ import {
 import {
   DEFAULT_CONTROLS,
   ListeningMode,
+  OUTPUT_PROFILES,
+  OutputProfile,
   PROFILES,
   UserControls,
   blendProfileParams,
+  parseAutoEqTo10BandOffsets,
 } from './dsp/profiles';
 import { PYTHON_PROJECT_FILES } from './dsp/pythonFiles';
 import { RotaryDial } from './components/RotaryDial';
@@ -115,8 +118,12 @@ export default function App() {
     spectralFlux: 0,
     limiterGrDb: 0,
     compressorGrDb: 0,
+    deEssGrDb: 0,
+    resTamerGrDb: 0,
     blockLatencyMs: 10.67,
   });
+
+  const [eqImportStatus, setEqImportStatus] = useState<string | null>(null);
 
   const [meterSnapshot, setMeterSnapshot] = useState(() => ({
     probabilities: [...telemetryRef.current.probabilities],
@@ -126,6 +133,8 @@ export default function App() {
     centroidHz: 1850,
     rolloffHz: 4200,
     limiterGrDb: 0,
+    deEssGrDb: 0,
+    resTamerGrDb: 0,
   }));
 
   useEffect(() => {
@@ -143,6 +152,8 @@ export default function App() {
         centroidHz: snap.centroidHz,
         rolloffHz: snap.rolloffHz,
         limiterGrDb: snap.limiterGrDb,
+        deEssGrDb: snap.deEssGrDb,
+        resTamerGrDb: snap.resTamerGrDb,
       });
     }, 90);
 
@@ -318,6 +329,12 @@ export default function App() {
             parsed.listeningMode === 'movie_atmos' || parsed.listeningMode === 'music'
               ? parsed.listeningMode
               : prev.listeningMode,
+          outputProfile:
+            parsed.outputProfile === 'laptop' ||
+            parsed.outputProfile === 'headphones' ||
+            parsed.outputProfile === 'speakers'
+              ? parsed.outputProfile
+              : prev.outputProfile,
           autoMode: typeof parsed.autoMode === 'boolean' ? parsed.autoMode : prev.autoMode,
           manualProfileIndex:
             typeof parsed.manualProfileIndex === 'number'
@@ -331,6 +348,10 @@ export default function App() {
             typeof parsed.vocalClarity === 'number' ? Math.max(0, Math.min(1, parsed.vocalClarity)) : prev.vocalClarity,
           dolbyDialogue:
             typeof parsed.dolbyDialogue === 'boolean' ? parsed.dolbyDialogue : prev.dolbyDialogue,
+          dynamicLoudness:
+            typeof parsed.dynamicLoudness === 'boolean' ? parsed.dynamicLoudness : prev.dynamicLoudness,
+          fastDeess:
+            typeof parsed.fastDeess === 'boolean' ? parsed.fastDeess : prev.fastDeess,
           loudnessBoostDb:
             typeof parsed.loudnessBoostDb === 'number'
               ? Math.max(0, Math.min(18, parsed.loudnessBoostDb))
@@ -347,6 +368,21 @@ export default function App() {
       } catch {
         setSourceError('Invalid JSON preset file.');
       }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleImportAutoEq = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const parsed = parseAutoEqTo10BandOffsets(String(reader.result ?? ''));
+      if (!parsed) {
+        setEqImportStatus('Unsupported EQ file (use AutoEQ GraphicEQ or Filter .txt).');
+        return;
+      }
+      setControls((prev) => ({ ...prev, eqUserOffsetDb: parsed.offsetsDb }));
+      setEqImportStatus(`Imported ${parsed.sourceLabel} (${parsed.pointsCount} pts)`);
+      window.setTimeout(() => setEqImportStatus(null), 5000);
     };
     reader.readAsText(file);
   };
@@ -552,35 +588,101 @@ export default function App() {
               </button>
             </section>
 
-            {/* Hero Active Profile Stage */}
-            <section className="audio-stage-glow rounded-3xl border border-[#1F2940] p-6 sm:p-7 flex flex-col md:flex-row md:items-center justify-between gap-6">
-              <div className="space-y-2 max-w-xl">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                  <span className="font-medium text-slate-200">
+            {/* Output-Specific Speaker Tuning & AutoEQ Curve Import */}
+            <section className="rounded-2xl border border-[#1D2536] bg-[#0C1018] px-4 py-3 flex flex-wrap items-center justify-between gap-3 overflow-hidden">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="text-xs font-medium text-slate-400 mr-1">Output Tuning</span>
+                {(['laptop', 'headphones', 'speakers'] as OutputProfile[]).map((id) => {
+                  const cfg = OUTPUT_PROFILES[id];
+                  const active = controls.outputProfile === id;
+                  return (
+                    <button
+                      key={id}
+                      onClick={() =>
+                        setControls((prev) => ({
+                          ...prev,
+                          outputProfile: id,
+                          headphoneCrossfeed: id === 'laptop' ? false : prev.headphoneCrossfeed,
+                        }))
+                      }
+                      title={cfg.description}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#172136] border-[#38BDF8] text-[#38BDF8]'
+                          : 'bg-[#101521] border-[#1F2940] text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {cfg.shortLabel}
+                    </button>
+                  );
+                })}
+                <span className="hidden xl:inline text-[11px] text-slate-500 ml-2 truncate">
+                  {OUTPUT_PROFILES[controls.outputProfile].description}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2.5 shrink-0">
+                {eqImportStatus && (
+                  <span className="text-[11px] text-[#34D399] font-medium">{eqImportStatus}</span>
+                )}
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-200 bg-[#101521] border border-[#25314B] hover:border-[#38BDF8] cursor-pointer transition-colors whitespace-nowrap">
+                  <Upload className="w-3.5 h-3.5 text-[#38BDF8]" />
+                  Import AutoEQ (.txt)
+                  <input
+                    type="file"
+                    accept=".txt,.csv,text/plain"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleImportAutoEq(f);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
+            </section>
+
+            {/* Hero Smart Auto-AI Control Stage */}
+            <section className="audio-stage-glow rounded-3xl border border-[#1F2940] p-5 sm:p-6 flex flex-col gap-5 overflow-hidden">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
+                <div className="space-y-1.5 min-w-0">
+                  <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-white">
                     {controls.listeningMode === 'movie_atmos'
                       ? 'Atmos-Style 3D Virtualization'
                       : controls.autoMode
                         ? 'Smart Auto-AI Active'
                         : 'Custom Manual Profile'}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>48 kHz Stereo</span>
-                  <span aria-hidden="true">·</span>
-                  <span>-0.5 dBFS Safe Limiter</span>
+                  </h1>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                    <span>48 kHz Stereo</span>
+                    <span aria-hidden="true">·</span>
+                    <span>4× True-Peak Limiter</span>
+                  </div>
                 </div>
 
-                <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-white">
-                  {activeProfile.name}
-                </h1>
-                <p className="text-sm text-slate-300 leading-relaxed">
-                  {activeProfile.description}
-                </p>
+                {activeSource ? (
+                  <button
+                    onClick={handleStop}
+                    className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full text-xs font-semibold bg-[#F59E0B] text-[#080A10] hover:bg-[#FBBF24] transition-colors cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                    Stop Audio
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => handleStartSynth(controls.listeningMode === 'movie_atmos' ? 'synth_cinema' : 'synth_edm')}
+                    className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full text-xs font-semibold bg-white text-[#080A10] hover:bg-slate-200 transition-colors cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    Preview Sound
+                  </button>
+                )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-3 shrink-0">
+              <div className="flex flex-wrap items-center gap-2.5 pt-4 border-t border-[#1F2940]/80 min-w-0">
                 <button
                   onClick={() => setTab('test')}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full text-xs font-semibold border border-[#25314B] bg-[#101521] text-slate-200 hover:border-[#38BDF8] transition-all cursor-pointer"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold border border-[#25314B] bg-[#101521] text-slate-200 hover:border-[#38BDF8] transition-all cursor-pointer whitespace-nowrap"
                 >
                   <Volume2 className="w-3.5 h-3.5 text-[#38BDF8]" />
                   {activeSource === 'device' ? 'PC Speakers: LIVE' : 'Connect PC Speakers'}
@@ -598,7 +700,7 @@ export default function App() {
                       };
                     })
                   }
-                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold border transition-all cursor-pointer whitespace-nowrap ${
                     controls.dolbyDialogue && vocalEnabled
                       ? 'bg-[#34D399]/15 border-[#34D399] text-[#34D399]'
                       : 'bg-[#101521] border-[#25314B] text-slate-300 hover:text-white'
@@ -609,8 +711,32 @@ export default function App() {
                 </button>
 
                 <button
+                  onClick={() => setControls((c) => ({ ...c, dynamicLoudness: !c.dynamicLoudness }))}
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold border transition-all cursor-pointer whitespace-nowrap ${
+                    controls.dynamicLoudness
+                      ? 'bg-[#818CF8]/15 border-[#818CF8] text-[#A5B4FC]'
+                      : 'bg-[#101521] border-[#25314B] text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Waves className="w-3.5 h-3.5" />
+                  {controls.dynamicLoudness ? 'Smart Loudness: ON' : 'Smart Loudness'}
+                </button>
+
+                <button
+                  onClick={() => setControls((c) => ({ ...c, fastDeess: !c.fastDeess }))}
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold border transition-all cursor-pointer whitespace-nowrap ${
+                    controls.fastDeess
+                      ? 'bg-[#34D399]/15 border-[#34D399] text-[#34D399]'
+                      : 'bg-[#101521] border-[#25314B] text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Sliders className="w-3.5 h-3.5" />
+                  {controls.fastDeess ? 'Fast De-Ess: ON' : 'Fast De-Ess'}
+                </button>
+
+                <button
                   onClick={() => setControls((c) => ({ ...c, autoMode: !c.autoMode }))}
-                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold border transition-all cursor-pointer whitespace-nowrap ${
                     controls.autoMode
                       ? 'bg-[#38BDF8]/15 border-[#38BDF8] text-[#38BDF8]'
                       : 'bg-[#101521] border-[#25314B] text-slate-300 hover:text-white'
@@ -619,24 +745,6 @@ export default function App() {
                   <Sparkles className="w-3.5 h-3.5" />
                   {controls.autoMode ? 'Auto-AI: ON' : 'Enable Auto-AI'}
                 </button>
-
-                {activeSource ? (
-                  <button
-                    onClick={handleStop}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-semibold bg-[#F59E0B] text-[#080A10] hover:bg-[#FBBF24] transition-colors cursor-pointer"
-                  >
-                    <Square className="w-3.5 h-3.5 fill-current" />
-                    Stop Audio
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => handleStartSynth(controls.listeningMode === 'movie_atmos' ? 'synth_cinema' : 'synth_edm')}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-semibold bg-white text-[#080A10] hover:bg-slate-200 transition-colors cursor-pointer"
-                  >
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                    Preview Sound
-                  </button>
-                )}
               </div>
             </section>
 
@@ -1114,7 +1222,7 @@ export default function App() {
 
               <SpectrumCanvas telemetryRef={telemetryRef} bypass={controls.bypass} />
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3 border-t border-[#1A2234]">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 pt-3 border-t border-[#1A2234]">
                 <div>
                   <div className="text-xs text-slate-400">Input RMS</div>
                   <div className="font-display text-xl font-semibold tabular-nums text-white mt-0.5">
@@ -1134,6 +1242,12 @@ export default function App() {
                   </div>
                 </div>
                 <div>
+                  <div className="text-xs text-slate-400">De-Ess / Tamer</div>
+                  <div className="font-display text-xl font-semibold tabular-nums text-[#34D399] mt-0.5">
+                    {Math.min(meterSnapshot.deEssGrDb, meterSnapshot.resTamerGrDb).toFixed(1)} dB
+                  </div>
+                </div>
+                <div>
                   <div className="text-xs text-slate-400">Limiter Reduction</div>
                   <div className="font-display text-xl font-semibold tabular-nums text-[#F59E0B] mt-0.5">
                     {meterSnapshot.limiterGrDb.toFixed(1)} dB
@@ -1147,7 +1261,7 @@ export default function App() {
         {tab === 'dev' && (
           <div className="space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-1 p-1 rounded-full bg-[#0F131D] border border-[#1D2536]">
+              <div className="flex items-center gap-1 p-1 rounded-full bg-[#0F131D] border border-[#1D2536] max-w-full overflow-x-auto">
                 {(
                   [
                     { id: 'chain', label: 'Windows Setup' },

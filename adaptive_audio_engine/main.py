@@ -146,16 +146,24 @@ class RealTimeAudioEngine:
                 g -= 1.6 * boost_norm + 0.45 * sib_cut
             eq_buf[i] = max(-15.0, min(15.0, g))
 
+        self.eq.set_output_profile(ctrl.output_profile)
         self.eq.set_gains_db(eq_buf)
         self.bass.set_amount(bass_amt)
         self.spatial.set_params(
             width_amt,
             clarity_amt,
-            ctrl.headphone_crossfeed,
+            ctrl.headphone_crossfeed and ctrl.output_profile != "laptop",
             ctrl.dolby_dialogue,
             ctrl.listening_mode == "movie_atmos",
         )
-        self.dynamics.set_params(comp_amt, ctrl.night_mode, ctrl.loudness_boost_db, sib_cut)
+        self.dynamics.set_params(
+            comp_amt,
+            ctrl.night_mode,
+            ctrl.loudness_boost_db,
+            sib_cut,
+            ctrl.dynamic_loudness,
+            ctrl.fast_deess,
+        )
 
         # Always run DSP pipeline to keep delay lines warm (click-free A/B toggle)
         self.eq.process_inplace(work, n)
@@ -191,6 +199,7 @@ class RealTimeAudioEngine:
             "dominant_index": dom_idx,
             "block_ms": self.last_block_ms,
             "crest_db": self.dynamics.current_crest_db,
+            "deess_gr_db": min(self.dynamics.deess_gr_db, self.dynamics.res_tamer_gr_db),
             "limiter_gr_db": self.dynamics.limiter_gr_db,
             "xruns": self.xrun_count,
         }

@@ -25,6 +25,7 @@ from config import (
     FIXED_POINT_COEFF_FRAC_BITS,
     HPF_CUTOFF_HZ,
     HPF_Q,
+    OUTPUT_PROFILES,
     SAMPLE_RATE,
 )
 
@@ -85,6 +86,50 @@ def compute_lowpass_coeffs(
     a0 = 1.0 + alpha
     a1 = -2.0 * cos_w0
     a2 = 1.0 - alpha
+
+    inv_a0 = 1.0 / a0
+    return (b0 * inv_a0, b1 * inv_a0, b2 * inv_a0, a1 * inv_a0, a2 * inv_a0)
+
+
+def compute_lowshelf_coeffs(
+    freq_hz: float, gain_db: float, q: float = HPF_Q, sample_rate: float = SAMPLE_RATE
+) -> Tuple[float, float, float, float, float]:
+    """RBJ Audio EQ Cookbook low-shelf filter normalized by a0."""
+    A = 10.0 ** (gain_db / 40.0)
+    w0 = 2.0 * math.pi * freq_hz / sample_rate
+    cos_w0 = math.cos(w0)
+    sin_w0 = math.sin(w0)
+    alpha = sin_w0 / (2.0 * q)
+    two_sqrt_a_alpha = 2.0 * math.sqrt(A) * alpha
+
+    b0 = A * ((A + 1.0) - (A - 1.0) * cos_w0 + two_sqrt_a_alpha)
+    b1 = 2.0 * A * ((A - 1.0) - (A + 1.0) * cos_w0)
+    b2 = A * ((A + 1.0) - (A - 1.0) * cos_w0 - two_sqrt_a_alpha)
+    a0 = (A + 1.0) + (A - 1.0) * cos_w0 + two_sqrt_a_alpha
+    a1 = -2.0 * ((A - 1.0) + (A + 1.0) * cos_w0)
+    a2 = (A + 1.0) + (A - 1.0) * cos_w0 - two_sqrt_a_alpha
+
+    inv_a0 = 1.0 / a0
+    return (b0 * inv_a0, b1 * inv_a0, b2 * inv_a0, a1 * inv_a0, a2 * inv_a0)
+
+
+def compute_highshelf_coeffs(
+    freq_hz: float, gain_db: float, q: float = HPF_Q, sample_rate: float = SAMPLE_RATE
+) -> Tuple[float, float, float, float, float]:
+    """RBJ Audio EQ Cookbook high-shelf filter normalized by a0."""
+    A = 10.0 ** (gain_db / 40.0)
+    w0 = 2.0 * math.pi * freq_hz / sample_rate
+    cos_w0 = math.cos(w0)
+    sin_w0 = math.sin(w0)
+    alpha = sin_w0 / (2.0 * q)
+    two_sqrt_a_alpha = 2.0 * math.sqrt(A) * alpha
+
+    b0 = A * ((A + 1.0) + (A - 1.0) * cos_w0 + two_sqrt_a_alpha)
+    b1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cos_w0)
+    b2 = A * ((A + 1.0) + (A - 1.0) * cos_w0 - two_sqrt_a_alpha)
+    a0 = (A + 1.0) - (A - 1.0) * cos_w0 + two_sqrt_a_alpha
+    a1 = 2.0 * ((A - 1.0) - (A + 1.0) * cos_w0)
+    a2 = (A + 1.0) - (A - 1.0) * cos_w0 - two_sqrt_a_alpha
 
     inv_a0 = 1.0 / a0
     return (b0 * inv_a0, b1 * inv_a0, b2 * inv_a0, a1 * inv_a0, a2 * inv_a0)
@@ -216,6 +261,24 @@ class TenBandParametricEQ:
             StereoBiquadDF2T(compute_peaking_coeffs(fc, 0.0, self.q, self.sample_rate))
             for fc in self.bands_hz
         ]
+        # Stages 11..13: Output-specific speaker/headphone compensation trims
+        self.output_profile = "speakers"
+        default_comp = OUTPUT_PROFILES["speakers"]["comp_filters"]
+        self.out_comp_stages: List[StereoBiquadDF2T] = [
+            StereoBiquadDF2T(compute_peaking_coeffs(fc, g, q, self.sample_rate))
+            for fc, q, g in default_comp  # type: ignore[misc]
+        ]
+
+    def set_output_profile(self, profile_key: str) -> None:
+        """Switch HPF cutoff & 3-band output compensation (laptop / headphones / speakers)."""
+        if profile_key not in OUTPUT_PROFILES or profile_key == self.output_profile:
+            return
+        self.output_profile = profile_key
+        cfg = OUTPUT_PROFILES[profile_key]
+        hpf_hz = float(cfg["hpf_hz"])  # type: ignore[arg-type]
+        self.subsonic_hpf.set_target(compute_highpass_coeffs(hpf_hz, HPF_Q, self.sample_rate))
+        for stage, (fc, q, g) in zip(self.out_comp_stages, cfg["comp_filters"]):  # type: ignore[arg-type]
+            stage.set_target(compute_peaking_coeffs(float(fc), float(g), float(q), self.sample_rate))
 
     def set_gains_db(self, gains_db: Sequence[float]) -> None:
         """Update target EQ gains (in dB); smoothly ramped inside next block."""
@@ -228,10 +291,12 @@ class TenBandParametricEQ:
                 )
 
     def process_inplace(self, buf: np.ndarray, n_frames: int) -> None:
-        """Zero-allocation DF2T cascade: HPF(35 Hz) -> 10 parametric bands."""
+        """Zero-allocation DF2T cascade: HPF -> 10 parametric bands -> output compensation."""
         self.subsonic_hpf.process_inplace(buf, n_frames)
         for band in self.bands:
             band.process_inplace(buf, n_frames)
+        for stage in self.out_comp_stages:
+            stage.process_inplace(buf, n_frames)
 
     def export_fpga_table(self) -> List[Dict[str, object]]:
         """Export all SOS coefficients quantized in Q2.30 format for Verilog ROMs."""

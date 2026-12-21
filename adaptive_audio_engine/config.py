@@ -8,8 +8,10 @@ for future Verilog/FPGA hardware acceleration.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 import json
+import math
+import re
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -86,59 +88,183 @@ class AudioProfile:
 PROFILES: Tuple[AudioProfile, ...] = (
     AudioProfile(
         name="Bass / Hip-Hop / EDM",
-        eq_gains_db=(5.5, 5.0, 3.0, 0.5, -1.5, -0.5, 1.0, 2.5, 3.0, 2.0),
-        bass_drive=0.72,
-        spatial_width=0.58,
-        vocal_clarity=0.35,
-        compression_amount=0.45,
-        description="Punchy sub-harmonic lift, tight mono bass, scooped low-mids.",
+        eq_gains_db=(1.5, 3.2, 2.8, 0.2, -0.8, 0.0, 0.8, 1.4, 1.6, 1.0),
+        bass_drive=0.65,
+        spatial_width=0.52,
+        vocal_clarity=0.42,
+        compression_amount=0.40,
+        description="Tight punchy bass without eating headroom, clean balanced highs.",
     ),
     AudioProfile(
         name="Pop / Electronic",
-        eq_gains_db=(2.5, 3.0, 1.5, 0.0, -0.5, 0.5, 1.5, 2.5, 3.0, 2.5),
-        bass_drive=0.48,
-        spatial_width=0.62,
-        vocal_clarity=0.55,
-        compression_amount=0.50,
-        description="Balanced commercial smile curve with crisp top-end air.",
+        eq_gains_db=(0.8, 2.2, 1.8, 0.0, -0.4, 0.4, 1.0, 1.4, 1.6, 1.2),
+        bass_drive=0.45,
+        spatial_width=0.56,
+        vocal_clarity=0.52,
+        compression_amount=0.42,
+        description="Warm, clear studio balance with smooth non-fatiguing air.",
     ),
     AudioProfile(
         name="Jazz / Acoustic / Classical",
-        eq_gains_db=(1.0, 1.2, 0.5, 0.5, 0.0, 0.5, 1.0, 1.2, 1.8, 2.2),
-        bass_drive=0.18,
-        spatial_width=0.74,
+        eq_gains_db=(0.0, 0.8, 0.6, 0.2, 0.0, 0.4, 0.8, 0.8, 1.0, 1.2),
+        bass_drive=0.16,
+        spatial_width=0.64,
         vocal_clarity=0.42,
-        compression_amount=0.15,
-        description="Natural dynamic headroom, wide acoustic stage, delicate air.",
+        compression_amount=0.18,
+        description="Open natural headroom, authentic acoustic stage, gentle sheen.",
     ),
     AudioProfile(
         name="Rock / Metal",
-        eq_gains_db=(3.0, 2.5, 1.5, -1.0, -2.0, 0.5, 2.5, 3.0, 2.0, 1.0),
-        bass_drive=0.42,
-        spatial_width=0.55,
-        vocal_clarity=0.60,
-        compression_amount=0.55,
-        description="Forward guitar bite, controlled low-mid mud, punchy snare.",
+        eq_gains_db=(0.8, 2.0, 1.6, -0.6, -1.0, 0.6, 1.6, 1.6, 1.0, 0.6),
+        bass_drive=0.38,
+        spatial_width=0.52,
+        vocal_clarity=0.55,
+        compression_amount=0.45,
+        description="Crisp guitar energy, clean low-mids, controlled snare punch.",
     ),
     AudioProfile(
         name="Speech / Podcast / Dialogue",
-        eq_gains_db=(-4.0, -3.5, -1.5, -0.5, 1.0, 3.5, 4.0, 2.5, 0.5, -1.0),
-        bass_drive=0.05,
-        spatial_width=0.12,
-        vocal_clarity=0.92,
-        compression_amount=0.68,
-        description="Isolated center voice boost with steady, hiss-free clarity.",
+        eq_gains_db=(-3.5, -2.5, -0.8, 0.0, 0.4, 1.6, 2.2, 1.0, -0.2, -0.8),
+        bass_drive=0.00,
+        spatial_width=0.18,
+        vocal_clarity=0.85,
+        compression_amount=0.55,
+        description="Warm, intimate center voice clarity without harshness or rumble.",
     ),
     AudioProfile(
         name="Movie / Cinematic",
-        eq_gains_db=(4.5, 4.0, 2.0, 0.0, -1.0, 1.5, 2.5, 2.0, 2.5, 2.0),
-        bass_drive=0.64,
-        spatial_width=0.82,
-        vocal_clarity=0.78,
-        compression_amount=0.58,
-        description="Dolby-style surround width with strong center dialogue lock.",
+        eq_gains_db=(1.5, 2.8, 2.0, 0.0, -0.5, 1.0, 1.8, 1.2, 1.2, 1.0),
+        bass_drive=0.55,
+        spatial_width=0.72,
+        vocal_clarity=0.72,
+        compression_amount=0.48,
+        description="Spacious Atmos-style 3D room width with locked natural dialogue.",
     ),
 )
+
+
+# ---------------------------------------------------------------------------
+# Output-Specific Speaker / Headphone Compensation Profiles
+# ---------------------------------------------------------------------------
+OUTPUT_PROFILES: Dict[str, Dict[str, object]] = {
+    "laptop": {
+        "label": "Laptop Speakers",
+        "hpf_hz": 75.0,
+        "comp_filters": (
+            (125.0, 1.1, 1.5),
+            (650.0, 1.8, -2.4),
+            (2800.0, 2.2, -1.4),
+        ),
+    },
+    "headphones": {
+        "label": "Headphones / IEMs",
+        "hpf_hz": 30.0,
+        "comp_filters": (
+            (55.0, 0.9, 0.8),
+            (1000.0, 1.0, 0.0),
+            (3500.0, 1.6, -1.2),
+        ),
+    },
+    "speakers": {
+        "label": "External Speakers",
+        "hpf_hz": 35.0,
+        "comp_filters": (
+            (100.0, 1.0, 0.0),
+            (800.0, 1.0, 0.0),
+            (3000.0, 1.0, 0.0),
+        ),
+    },
+}
+
+
+def parse_autoeq_to_10band_offsets(raw_text: str) -> Optional[Tuple[List[float], int, str]]:
+    """
+    Parse AutoEQ / Equalizer APO text files into 10 ISO EQ band offsets (dB).
+    Supports GraphicEQ lines, parametric Filter lines, and plain freq/gain pairs.
+    """
+    text = raw_text.strip()
+    if not text:
+        return None
+
+    def _interp_points(pts: List[Tuple[float, float]]) -> List[float]:
+        pts.sort(key=lambda p: p[0])
+        out: List[float] = []
+        for fc in EQ_BANDS_HZ:
+            log_fc = math.log10(fc)
+            if fc <= pts[0][0]:
+                val = pts[0][1]
+            elif fc >= pts[-1][0]:
+                val = pts[-1][1]
+            else:
+                val = 0.0
+                for i in range(len(pts) - 1):
+                    f0, g0 = pts[i]
+                    f1, g1 = pts[i + 1]
+                    if f0 <= fc <= f1:
+                        x0, x1 = math.log10(f0), math.log10(f1)
+                        t = (log_fc - x0) / (x1 - x0) if x1 > x0 else 0.0
+                        val = g0 + t * (g1 - g0)
+                        break
+            out.append(round(max(-12.0, min(12.0, val)), 2))
+        return out
+
+    gm = re.search(r"GraphicEQ:\s*([^\r\n]+)", text, re.IGNORECASE)
+    if gm:
+        pts: List[Tuple[float, float]] = []
+        for seg in gm.group(1).split(";"):
+            m = re.match(r"^([0-9.]+)\s+([-+]?[0-9.]+)$", seg.strip())
+            if m:
+                f, g = float(m.group(1)), float(m.group(2))
+                if f > 0:
+                    pts.append((f, g))
+        if len(pts) >= 2:
+            return (_interp_points(pts), len(pts), "GraphicEQ")
+
+    filt_pat = re.compile(
+        r"Filter\s+\d+:\s*ON\s+(?:PK|LS|HS|LP|HP|PEAKING|LSC|HSC)\s+Fc\s+([0-9.]+)\s*Hz\s+Gain\s+([-+]?[0-9.]+)\s*dB(?:\s+Q\s+([0-9.]+))?",
+        re.IGNORECASE,
+    )
+    filters = [(float(m.group(1)), float(m.group(2)), max(0.25, float(m.group(3) or EQ_DEFAULT_Q))) for m in filt_pat.finditer(text)]
+    if filters:
+        out: List[float] = []
+        for fc in EQ_BANDS_HZ:
+            total_db = 0.0
+            for f0, g0, q0 in filters:
+                A = 10.0 ** (g0 / 40.0)
+                w0 = 2.0 * math.pi * f0 / SAMPLE_RATE
+                c, s = math.cos(w0), math.sin(w0)
+                alpha = s / (2.0 * q0)
+                a0 = 1.0 + alpha / A
+                b0 = (1.0 + alpha * A) / a0
+                b1 = (-2.0 * c) / a0
+                b2 = (1.0 - alpha * A) / a0
+                a1 = (-2.0 * c) / a0
+                a2 = (1.0 - alpha / A) / a0
+                w = 2.0 * math.pi * fc / SAMPLE_RATE
+                c1, s1 = math.cos(w), math.sin(w)
+                c2, s2 = math.cos(2.0 * w), math.sin(2.0 * w)
+                n_re = b0 + b1 * c1 + b2 * c2
+                n_im = -(b1 * s1 + b2 * s2)
+                d_re = 1.0 + a1 * c1 + a2 * c2
+                d_im = -(a1 * s1 + a2 * s2)
+                mag_sq = (n_re * n_re + n_im * n_im) / max(1e-18, d_re * d_re + d_im * d_im)
+                total_db += 10.0 * math.log10(max(1e-12, mag_sq))
+            out.append(round(max(-12.0, min(12.0, total_db)), 2))
+        return (out, len(filters), "Parametric EQ")
+
+    pts = []
+    for line in text.splitlines():
+        clean = line.strip()
+        if not clean or clean.startswith("#") or clean.startswith("//"):
+            continue
+        m = re.match(r"^([0-9.]+)[\s,;]+([-+]?[0-9.]+)$", clean)
+        if m:
+            f, g = float(m.group(1)), float(m.group(2))
+            if 10.0 <= f <= 24000.0:
+                pts.append((f, g))
+    if len(pts) >= 2:
+        return (_interp_points(pts), len(pts), "Frequency Table")
+    return None
 
 
 @dataclass
@@ -146,12 +272,15 @@ class UserControls:
     """Thread-safe snapshot of user-facing control parameters."""
 
     listening_mode: str = "music"     # "music" or "movie_atmos"
+    output_profile: str = "speakers"  # "laptop", "headphones", or "speakers"
     auto_mode: bool = True
     manual_profile_index: int = 0
     bass_punch: float = 0.62          # 0.0 - 1.0 slider
     spatial_width: float = 0.58       # 0.0 - 1.0 slider
     vocal_clarity: float = 0.50       # 0.0 - 1.0 slider
     dolby_dialogue: bool = False      # Center-channel series opto leveler & warm presence
+    dynamic_loudness: bool = True     # Fletcher-Munson ISO 226 dynamic equal-loudness contour
+    fast_deess: bool = True           # Fast per-block 6.8 kHz de-esser & 3.4 kHz resonance tamer
     loudness_boost_db: float = 0.0    # 0.0 - 18.0 dB quiet-movie loudness boost
     night_mode: bool = False          # Automatic upward AGC / quiet-dialogue leveler
     headphone_crossfeed: bool = False
@@ -162,12 +291,15 @@ class UserControls:
     def to_dict(self) -> Dict[str, object]:
         return {
             "listening_mode": self.listening_mode,
+            "output_profile": self.output_profile,
             "auto_mode": self.auto_mode,
             "manual_profile_index": self.manual_profile_index,
             "bass_punch": round(self.bass_punch, 4),
             "spatial_width": round(self.spatial_width, 4),
             "vocal_clarity": round(self.vocal_clarity, 4),
             "dolby_dialogue": self.dolby_dialogue,
+            "dynamic_loudness": self.dynamic_loudness,
+            "fast_deess": self.fast_deess,
             "loudness_boost_db": round(self.loudness_boost_db, 2),
             "night_mode": self.night_mode,
             "headphone_crossfeed": self.headphone_crossfeed,
@@ -183,12 +315,17 @@ class UserControls:
         mode = data.get("listening_mode", self.listening_mode)
         if mode in ("music", "movie_atmos"):
             self.listening_mode = str(mode)
+        out_prof = data.get("output_profile", self.output_profile)
+        if out_prof in OUTPUT_PROFILES:
+            self.output_profile = str(out_prof)
         self.auto_mode = bool(data.get("auto_mode", self.auto_mode))
         self.manual_profile_index = int(data.get("manual_profile_index", 0)) % len(PROFILES)
         self.bass_punch = float(min(1.0, max(0.0, data.get("bass_punch", self.bass_punch))))
         self.spatial_width = float(min(1.0, max(0.0, data.get("spatial_width", self.spatial_width))))
         self.vocal_clarity = float(min(1.0, max(0.0, data.get("vocal_clarity", self.vocal_clarity))))
         self.dolby_dialogue = bool(data.get("dolby_dialogue", self.dolby_dialogue))
+        self.dynamic_loudness = bool(data.get("dynamic_loudness", self.dynamic_loudness))
+        self.fast_deess = bool(data.get("fast_deess", self.fast_deess))
         self.loudness_boost_db = float(min(18.0, max(0.0, data.get("loudness_boost_db", self.loudness_boost_db))))
         self.night_mode = bool(data.get("night_mode", self.night_mode))
         self.headphone_crossfeed = bool(data.get("headphone_crossfeed", self.headphone_crossfeed))

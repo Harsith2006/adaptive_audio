@@ -12,7 +12,14 @@ import math
 import numpy as np
 
 from config import LIMITER_CEILING_LINEAR, SAMPLE_RATE
-from dsp.biquad import compute_lowpass_coeffs
+from dsp.biquad import (
+    StereoBiquadDF2T,
+    compute_highpass_coeffs,
+    compute_highshelf_coeffs,
+    compute_lowpass_coeffs,
+    compute_lowshelf_coeffs,
+    compute_peaking_coeffs,
+)
 
 
 class _StereoOnePoleLP:
@@ -54,10 +61,56 @@ class DynamicsProcessor:
         self.current_gr_db = 0.0
         self.limiter_gr_db = 0.0
 
-        # Limiter envelope
+        # 4x oversampled true-peak lookahead limiter (3 ms = 144 samples @ 48 kHz)
+        self._lim_delay_len = max(16, int(round(0.003 * self.sample_rate)))
+        self._lim_buf_l = [0.0] * self._lim_delay_len
+        self._lim_buf_r = [0.0] * self._lim_delay_len
+        self._lim_req_ring = [1.0] * self._lim_delay_len
+        self._lim_wp = 0
+        self._lim_min_req = 1.0
+        self._lim_min_age = 0
+        self._p0_l = self._p1_l = self._p2_l = self._p3_l = 0.0
+        self._p0_r = self._p1_r = self._p2_r = self._p3_r = 0.0
+
+        # Limiter envelope: 4x Catmull-Rom true-peak lookahead + 150 ms anti-pump release
         self._lim_gain = 1.0
-        self._lim_att = math.exp(-1.0 / (0.0005 * self.sample_rate))  # 0.5 ms
-        self._lim_rel = math.exp(-1.0 / (0.065 * self.sample_rate))   # 65 ms
+        self._lim_att = math.exp(-1.0 / (0.0007 * self.sample_rate))  # 0.7 ms smooth lookahead attack
+        self._lim_rel = math.exp(-1.0 / (0.150 * self.sample_rate))   # 150 ms anti-pump release
+
+        # K-weighted ITU-R BS.1770 sidechain loudness meter (never touches audio path!)
+        self._kw_hs = StereoBiquadDF2T(compute_highshelf_coeffs(1681.0, 4.0, 0.71, self.sample_rate))
+        self._kw_hp = StereoBiquadDF2T(compute_highpass_coeffs(38.0, 0.5, self.sample_rate))
+        self._kw_ms_i = 0.0
+        self.lufs_i = -70.0
+        self._crest_smooth_db = 10.0
+        self.boost_auto_scale = 1.0
+        self._eff_boost_db = 0.0
+        self._prev_boost_lin = 1.0
+
+        # Final 20 Hz 1-pole DC blocker (kills subsonic offset clicks & speaker buzz)
+        self._dc_r = 1.0 - 2.0 * math.pi * 20.0 / self.sample_rate
+        self._dc_x1_l = self._dc_y1_l = 0.0
+        self._dc_x1_r = self._dc_y1_r = 0.0
+
+        # Fletcher-Munson ISO 226-inspired dynamic equal-loudness contour shelves
+        self.dynamic_loudness = True
+        self._fm_low_gain_db = 0.0
+        self._fm_high_gain_db = 0.0
+        self._fm_low_shelf = StereoBiquadDF2T(compute_lowshelf_coeffs(85.0, 0.0, 0.7071, self.sample_rate))
+        self._fm_high_shelf = StereoBiquadDF2T(compute_highshelf_coeffs(9000.0, 0.0, 0.7071, self.sample_rate))
+
+        # Fast per-block dynamic De-Esser (6.8 kHz) & Harshness/Resonance Tamer (3.4 kHz)
+        self.fast_deess = True
+        self._deess_hp = _StereoOnePoleLP(5000.0, self.sample_rate)
+        self._deess_lp = _StereoOnePoleLP(9500.0, self.sample_rate)
+        self._res_hp = _StereoOnePoleLP(2400.0, self.sample_rate)
+        self._res_lp = _StereoOnePoleLP(4800.0, self.sample_rate)
+        self._deess_env_db = 0.0
+        self._res_env_db = 0.0
+        self.deess_gr_db = 0.0
+        self.res_tamer_gr_db = 0.0
+        self._deess_filter = StereoBiquadDF2T(compute_peaking_coeffs(6800.0, 0.0, 3.0, self.sample_rate))
+        self._res_tamer_filter = StereoBiquadDF2T(compute_peaking_coeffs(3400.0, 0.0, 2.8, self.sample_rate))
 
         # Target parameters
         self.compression_amount = 0.4
@@ -72,12 +125,42 @@ class DynamicsProcessor:
         self._xover_coeffs_high = compute_lowpass_coeffs(3200.0, 0.7071, self.sample_rate)
 
     def set_params(
-        self, compression_amount: float, night_mode: bool, boost_db: float = 0.0, sib_cut_db: float = 0.0
+        self,
+        compression_amount: float,
+        night_mode: bool,
+        boost_db: float = 0.0,
+        sib_cut_db: float = 0.0,
+        dynamic_loudness: bool = True,
+        fast_deess: bool = True,
     ) -> None:
         self.compression_amount = float(max(0.0, min(1.0, compression_amount)))
         self.night_mode = bool(night_mode)
         self.boost_db = float(max(0.0, min(18.0, boost_db)))
         self.sib_cut_db = float(max(0.0, min(8.0, sib_cut_db)))
+        self.dynamic_loudness = bool(dynamic_loudness)
+        self.fast_deess = bool(fast_deess)
+
+    @staticmethod
+    def _max_intersample_peak(p0: float, p1: float, p2: float, p3: float) -> float:
+        """4x Catmull-Rom cubic Hermite inter-sample peak check at t = 0.25, 0.50, 0.75."""
+        m = abs(p1)
+        a2 = abs(p2)
+        if a2 > m:
+            m = a2
+        c0 = -0.5 * p0 + 1.5 * p1 - 1.5 * p2 + 0.5 * p3
+        c1 = p0 - 2.5 * p1 + 2.0 * p2 - 0.5 * p3
+        c2 = -0.5 * p0 + 0.5 * p2
+        c3 = p1
+        v = abs(((c0 * 0.25 + c1) * 0.25 + c2) * 0.25 + c3)
+        if v > m:
+            m = v
+        v = abs(((c0 * 0.5 + c1) * 0.5 + c2) * 0.5 + c3)
+        if v > m:
+            m = v
+        v = abs(((c0 * 0.75 + c1) * 0.75 + c2) * 0.75 + c3)
+        if v > m:
+            m = v
+        return m
 
     def _soft_knee_gain(self, level: float, thresh: float, ratio: float, knee_db: float = 6.0) -> float:
         if level < 1e-7:
@@ -107,17 +190,102 @@ class DynamicsProcessor:
         crest_norm = max(0.0, min(1.0, (self.current_crest_db - 6.0) / 10.0))
         effective_amt = base_amt * (0.45 + 0.55 * crest_norm)
 
+        # Slow 2-second crest-factor auto-boost scaling: protects loud/compressed ("kuthu"/EDM)
+        # tracks from limiter buzz while preserving full clean lift on quiet dynamic movies.
+        crest_alpha = 1.0 - math.exp(-n_frames / (2.0 * self.sample_rate))
+        self._crest_smooth_db += crest_alpha * (self.current_crest_db - self._crest_smooth_db)
+        self.boost_auto_scale = max(0.4, min(1.0, (self._crest_smooth_db - 1.0) / 8.0))
+
         # Automatic quiet-movie upward AGC (strict noise gate at -42 dBFS so hiss/silence is NEVER boosted)
         rms_db = 20.0 * math.log10(max(self._rms_acc, 1e-6))
+        sense_db = self.lufs_i if self._kw_ms_i > 1e-9 else rms_db
         if self.night_mode and rms_db > -42.0:
             target_rms_db = -15.5
-            desired_agc = max(0.0, min(10.0, target_rms_db - rms_db))
+            desired_agc = max(0.0, min(10.0, target_rms_db - sense_db))
         else:
             desired_agc = 0.0
         # Smooth upward lift (~450 ms) and fast ducking on silence/peaks (~60 ms)
         coeff = 0.04 if desired_agc > self._agc_gain_db else 0.30
         self._agc_gain_db += coeff * (desired_agc - self._agc_gain_db)
-        total_boost_lin = 10.0 ** (min(20.0, self.boost_db + self._agc_gain_db) / 20.0)
+
+        # Asymmetric boost smoothing (100 ms duck down / 300 ms gentle lift) + per-sample linear ramp
+        desired_boost_db = min(
+            18.0, (self.boost_db + (self._agc_gain_db if self.night_mode else 0.0)) * self.boost_auto_scale
+        )
+        boost_tau = 0.100 if desired_boost_db < self._eff_boost_db else 0.300
+        boost_alpha = 1.0 - math.exp(-n_frames / (boost_tau * self.sample_rate))
+        self._eff_boost_db += boost_alpha * (desired_boost_db - self._eff_boost_db)
+        boost_lin = self._prev_boost_lin
+        next_boost_lin = 10.0 ** (min(18.0, self._eff_boost_db) / 20.0)
+        d_boost = (next_boost_lin - boost_lin) / n_frames
+
+        # Fletcher-Munson dynamic equal-loudness contour (noise-gated @ -44 dBFS)
+        if self.dynamic_loudness and rms_db > -44.0:
+            fm_norm = max(0.0, min(1.0, (-14.0 - rms_db) / 26.0))
+            target_low = 4.2 * fm_norm
+            target_high = 2.2 * fm_norm
+        else:
+            target_low = 0.0
+            target_high = 0.0
+        next_low = self._fm_low_gain_db + 0.12 * (target_low - self._fm_low_gain_db)
+        next_high = self._fm_high_gain_db + 0.12 * (target_high - self._fm_high_gain_db)
+        if abs(next_low - self._fm_low_gain_db) > 0.08 or (next_low == 0.0 and self._fm_low_gain_db != 0.0):
+            self._fm_low_gain_db = next_low
+            self._fm_low_shelf.set_target(compute_lowshelf_coeffs(85.0, next_low, 0.7071, self.sample_rate))
+        if abs(next_high - self._fm_high_gain_db) > 0.08 or (next_high == 0.0 and self._fm_high_gain_db != 0.0):
+            self._fm_high_gain_db = next_high
+            self._fm_high_shelf.set_target(compute_highshelf_coeffs(9000.0, next_high, 0.7071, self.sample_rate))
+        self._fm_low_shelf.process_inplace(buf, n_frames)
+        self._fm_high_shelf.process_inplace(buf, n_frames)
+
+        # Fast per-block (~10.67 ms) sidechain sibilance & harsh resonance detection
+        if self.fast_deess:
+            bb_sq = 0.0
+            de_sq = 0.0
+            res_sq = 0.0
+            d_hp, d_lp = self._deess_hp, self._deess_lp
+            r_hp, r_lp = self._res_hp, self._res_lp
+            for i in range(n_frames):
+                bl, br = float(buf[i, 0]), float(buf[i, 1])
+                bb_sq += 0.5 * (bl * bl + br * br)
+                _, _, dh_l, dh_r = d_hp.split(bl, br)
+                dl_s, dr_s, _, _ = d_lp.split(dh_l, dh_r)
+                de_sq += 0.5 * (dl_s * dl_s + dr_s * dr_s)
+                _, _, rh_l, rh_r = r_hp.split(bl, br)
+                rl_s, rr_s, _, _ = r_lp.split(rh_l, rh_r)
+                res_sq += 0.5 * (rl_s * rl_s + rr_s * rr_s)
+
+            bb_rms = math.sqrt(bb_sq / n_frames + 1e-12)
+            bb_db = 20.0 * math.log10(max(bb_rms, 1e-6))
+            tgt_de = 0.0
+            tgt_res = 0.0
+            if bb_db > -46.0:
+                sib_ratio = math.sqrt(de_sq / n_frames + 1e-12) / (bb_rms + 1e-6)
+                res_ratio = math.sqrt(res_sq / n_frames + 1e-12) / (bb_rms + 1e-6)
+                if sib_ratio > 0.30:
+                    tgt_de = min(7.5, (sib_ratio - 0.30) * 18.0)
+                if bb_db > -44.0 and res_ratio > 0.42:
+                    tgt_res = min(5.0, (res_ratio - 0.42) * 14.0)
+
+            de_coeff = 0.65 if tgt_de > self._deess_env_db else 0.22
+            res_coeff = 0.50 if tgt_res > self._res_env_db else 0.16
+            self._deess_env_db += de_coeff * (tgt_de - self._deess_env_db)
+            self._res_env_db += res_coeff * (tgt_res - self._res_env_db)
+            self._deess_filter.set_target(
+                compute_peaking_coeffs(6800.0, -self._deess_env_db, 3.0, self.sample_rate)
+            )
+            self._res_tamer_filter.set_target(
+                compute_peaking_coeffs(3400.0, -self._res_env_db, 2.8, self.sample_rate)
+            )
+            self._deess_filter.process_inplace(buf, n_frames)
+            self._res_tamer_filter.process_inplace(buf, n_frames)
+            self.deess_gr_db = -self._deess_env_db
+            self.res_tamer_gr_db = -self._res_env_db
+        else:
+            self._deess_env_db = 0.0
+            self._res_env_db = 0.0
+            self.deess_gr_db = 0.0
+            self.res_tamer_gr_db = 0.0
 
         # Band thresholds & ratios tuned to keep volume strong without crushing dynamics
         if self.night_mode:
@@ -155,9 +323,52 @@ class DynamicsProcessor:
         e0, e1, e2 = self._env
         g0, g1, g2 = self._gain
         lim_g = self._lim_gain
+        lim_buf_l = self._lim_buf_l
+        lim_buf_r = self._lim_buf_r
+        lim_req_ring = self._lim_req_ring
+        lim_len = self._lim_delay_len
+        wp = self._lim_wp
+        min_req = self._lim_min_req
+        min_age = self._lim_min_age
+        p0_l, p1_l, p2_l, p3_l = self._p0_l, self._p1_l, self._p2_l, self._p3_l
+        p0_r, p1_r, p2_r, p3_r = self._p0_r, self._p1_r, self._p2_r, self._p3_r
+        max_isp = self._max_intersample_peak
+
+        micro_th = ceiling * 0.96
+        micro_span = max(1e-6, ceiling - micro_th)
+        dc_r = self._dc_r
+        dc_x1_l, dc_y1_l = self._dc_x1_l, self._dc_y1_l
+        dc_x1_r, dc_y1_r = self._dc_x1_r, self._dc_y1_r
+
+        kw_hs = self._kw_hs
+        kw_hs_b0, kw_hs_b1, kw_hs_b2, kw_hs_a1, kw_hs_a2 = kw_hs.b0, kw_hs.b1, kw_hs.b2, kw_hs.a1, kw_hs.a2
+        kw_hs_z1l, kw_hs_z2l, kw_hs_z1r, kw_hs_z2r = kw_hs.z1_l, kw_hs.z2_l, kw_hs.z1_r, kw_hs.z2_r
+        kw_hp = self._kw_hp
+        kw_hp_b0, kw_hp_b1, kw_hp_b2, kw_hp_a1, kw_hp_a2 = kw_hp.b0, kw_hp.b1, kw_hp.b2, kw_hp.a1, kw_hp.a2
+        kw_hp_z1l, kw_hp_z2l, kw_hp_z1r, kw_hp_z2r = kw_hp.z1_l, kw_hp.z2_l, kw_hp.z1_r, kw_hp.z2_r
+        kw_sum_sq = 0.0
 
         for i in range(n_frames):
-            xl, xr, _, _ = hiss_lp.split(float(buf[i, 0]), float(buf[i, 1]))
+            raw_l = float(buf[i, 0])
+            raw_r = float(buf[i, 1])
+
+            # ITU-R BS.1770 K-weighted sidechain sensing (strictly read-only, zero audio alteration)
+            kw1_l = kw_hs_b0 * raw_l + kw_hs_z1l
+            kw_hs_z1l = kw_hs_b1 * raw_l - kw_hs_a1 * kw1_l + kw_hs_z2l
+            kw_hs_z2l = kw_hs_b2 * raw_l - kw_hs_a2 * kw1_l
+            kw2_l = kw_hp_b0 * kw1_l + kw_hp_z1l
+            kw_hp_z1l = kw_hp_b1 * kw1_l - kw_hp_a1 * kw2_l + kw_hp_z2l
+            kw_hp_z2l = kw_hp_b2 * kw1_l - kw_hp_a2 * kw2_l
+
+            kw1_r = kw_hs_b0 * raw_r + kw_hs_z1r
+            kw_hs_z1r = kw_hs_b1 * raw_r - kw_hs_a1 * kw1_r + kw_hs_z2r
+            kw_hs_z2r = kw_hs_b2 * raw_r - kw_hs_a2 * kw1_r
+            kw2_r = kw_hp_b0 * kw1_r + kw_hp_z1r
+            kw_hp_z1r = kw_hp_b1 * kw1_r - kw_hp_a1 * kw2_r + kw_hp_z2r
+            kw_hp_z2r = kw_hp_b2 * kw1_r - kw_hp_a2 * kw2_r
+            kw_sum_sq += 0.5 * (kw2_l * kw2_l + kw2_r * kw2_r)
+
+            xl, xr, _, _ = hiss_lp.split(raw_l, raw_r)
 
             sum_sq += 0.5 * (xl * xl + xr * xr)
             pk = max(abs(xl), abs(xr))
@@ -184,49 +395,115 @@ class DynamicsProcessor:
             if g1 < min_comp_g:
                 min_comp_g = g1
 
-            # Apply band makeup + manual/AGC loudness boost before limiter
-            yl = (ll * g0 * makeups[0] + ml * g1 * makeups[1] + hl * g2 * makeups[2]) * total_boost_lin
-            yr = (lr * g0 * makeups[0] + mr * g1 * makeups[1] + hr * g2 * makeups[2]) * total_boost_lin
+            # Per-sample linear ramp for click-free asymmetric crest-scaled loudness boost
+            boost_lin += d_boost
+            yl = (ll * g0 * makeups[0] + ml * g1 * makeups[1] + hl * g2 * makeups[2]) * boost_lin
+            yr = (lr * g0 * makeups[0] + mr * g1 * makeups[1] + hr * g2 * makeups[2]) * boost_lin
 
-            # Clean transparent peak-gain limiter (zero harmonic fizz/hiss distortion)
-            out_pk = max(abs(yl), abs(yr))
-            if out_pk > ceiling:
-                req_g = ceiling / out_pk
-            elif out_pk > knee_start:
-                # Very gentle linear taper near ceiling instead of waveshaping fizz
-                ratio_over = (out_pk - knee_start) / max(1e-6, ceiling - knee_start)
+            # Read stereo-linked delayed sample exiting 3 ms lookahead ring buffer
+            dl = lim_buf_l[wp]
+            dr = lim_buf_r[wp]
+            lim_buf_l[wp] = yl
+            lim_buf_r[wp] = yr
+
+            # Advance 4-tap Catmull-Rom cubic Hermite history & detect 4x inter-sample peak
+            p0_l, p1_l, p2_l, p3_l = p1_l, p2_l, p3_l, yl
+            p0_r, p1_r, p2_r, p3_r = p1_r, p2_r, p3_r, yr
+            tp_l = max_isp(p0_l, p1_l, p2_l, p3_l)
+            tp_r = max_isp(p0_r, p1_r, p2_r, p3_r)
+            out_tp = tp_l if tp_l > tp_r else tp_r
+
+            if out_tp > ceiling:
+                req_g = ceiling / out_tp
+            elif out_tp > knee_start:
+                ratio_over = (out_tp - knee_start) / max(1e-6, ceiling - knee_start)
                 target_pk = knee_start + (ceiling - knee_start) * (ratio_over - 0.15 * ratio_over * ratio_over)
-                req_g = min(1.0, target_pk / out_pk)
+                req_g = min(1.0, target_pk / out_tp)
             else:
                 req_g = 1.0
 
-            if req_g < lim_g:
-                lim_g = lim_att * lim_g + (1.0 - lim_att) * req_g
+            lim_req_ring[wp] = req_g
+            if req_g <= min_req:
+                min_req = req_g
+                min_age = 0
             else:
-                lim_g = lim_rel * lim_g + (1.0 - lim_rel) * req_g
+                min_age += 1
+                if min_age >= lim_len:
+                    m = 1.0
+                    age = 0
+                    for k in range(lim_len):
+                        idx = wp + 1 + k
+                        if idx >= lim_len:
+                            idx -= lim_len
+                        gv = lim_req_ring[idx]
+                        if gv <= m:
+                            m = gv
+                            age = lim_len - 1 - k
+                    min_req = m
+                    min_age = age
 
-            if lim_g < min_lim_g:
-                min_lim_g = lim_g
+            if min_req < lim_g:
+                lim_g = lim_att * lim_g + (1.0 - lim_att) * min_req
+            else:
+                lim_g = lim_rel * lim_g + (1.0 - lim_rel) * min_req
 
-            yl *= lim_g
-            yr *= lim_g
+            # Anti-pump minimum envelope: instant safe ceiling or slower 150 ms recovery
+            eff_g = lim_g if lim_g < min_req else min_req
+            if eff_g < min_lim_g:
+                min_lim_g = eff_g
 
-            # Hard safety clamp at exact -0.5 dBFS ceiling
-            if yl > ceiling:
-                yl = ceiling
-            elif yl < -ceiling:
-                yl = -ceiling
-            if yr > ceiling:
-                yr = ceiling
-            elif yr < -ceiling:
-                yr = -ceiling
+            dl *= eff_g
+            dr *= eff_g
 
-            buf[i, 0] = yl
-            buf[i, 1] = yr
+            # Final 20 Hz 1-pole DC blocker (kills subsonic offset buzz/pops)
+            dy_l = dl - dc_x1_l + dc_r * dc_y1_l
+            dc_x1_l = dl
+            dc_y1_l = dy_l
+            dy_r = dr - dc_x1_r + dc_r * dc_y1_r
+            dc_x1_r = dr
+            dc_y1_r = dy_r
+
+            # Transparent top-sliver soft-tanh micro-ceiling (0.96*ceiling -> ceiling)
+            # Leaves 96% of waveform bit-for-bit untouched while eliminating hard-clip edges!
+            a_l = dy_l if dy_l >= 0.0 else -dy_l
+            if a_l <= micro_th:
+                dl = dy_l
+            else:
+                s_l = micro_th + micro_span * math.tanh((a_l - micro_th) / micro_span)
+                dl = s_l if dy_l > 0.0 else -s_l
+
+            a_r = dy_r if dy_r >= 0.0 else -dy_r
+            if a_r <= micro_th:
+                dr = dy_r
+            else:
+                s_r = micro_th + micro_span * math.tanh((a_r - micro_th) / micro_span)
+                dr = s_r if dy_r > 0.0 else -s_r
+
+            buf[i, 0] = dl
+            buf[i, 1] = dr
+
+            wp += 1
+            if wp >= lim_len:
+                wp = 0
 
         self._env = [e0, e1, e2]
         self._gain = [g0, g1, g2]
         self._lim_gain = lim_g
+        self._lim_wp = wp
+        self._lim_min_req = min_req
+        self._lim_min_age = min_age
+        self._p0_l, self._p1_l, self._p2_l, self._p3_l = p0_l, p1_l, p2_l, p3_l
+        self._p0_r, self._p1_r, self._p2_r, self._p3_r = p0_r, p1_r, p2_r, p3_r
+        self._dc_x1_l, self._dc_y1_l = dc_x1_l, dc_y1_l
+        self._dc_x1_r, self._dc_y1_r = dc_x1_r, dc_y1_r
+        self._prev_boost_lin = next_boost_lin
+        kw_hs.z1_l, kw_hs.z2_l, kw_hs.z1_r, kw_hs.z2_r = kw_hs_z1l, kw_hs_z2l, kw_hs_z1r, kw_hs_z2r
+        kw_hp.z1_l, kw_hp.z2_l, kw_hp.z1_r, kw_hp.z2_r = kw_hp_z1l, kw_hp_z2l, kw_hp_z1r, kw_hp_z2r
+
+        kw_ms = kw_sum_sq / n_frames
+        kw_alpha = 1.0 - math.exp(-n_frames / (0.400 * self.sample_rate))
+        self._kw_ms_i += kw_alpha * (kw_ms - self._kw_ms_i)
+        self.lufs_i = -0.691 + 10.0 * math.log10(max(self._kw_ms_i, 1e-12))
 
         rms = math.sqrt(sum_sq / n_frames + 1e-12)
         self._rms_acc = 0.85 * self._rms_acc + 0.15 * rms

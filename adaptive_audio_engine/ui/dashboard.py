@@ -12,11 +12,12 @@ Features:
 
 from __future__ import annotations
 
+from pathlib import Path
 from tkinter import filedialog
 from typing import Callable, List
 import numpy as np
 
-from config import PROFILE_NAMES, PROFILES, UserControls
+from config import OUTPUT_PROFILES, PROFILE_NAMES, PROFILES, UserControls, parse_autoeq_to_10band_offsets
 
 try:
     import customtkinter as ctk  # type: ignore
@@ -143,6 +144,54 @@ class AdaptiveAudioDashboard:
             command=lambda: setattr(self.controls, "headphone_crossfeed", bool(self.cf_var.get())),
         ).pack(fill="x", padx=22, pady=8)
 
+        self.fm_var = ctk.BooleanVar(value=self.controls.dynamic_loudness)
+        ctk.CTkSwitch(
+            sidebar,
+            text="Smart Loudness (F–M)",
+            variable=self.fm_var,
+            progress_color="#A78BFA",
+            command=lambda: setattr(self.controls, "dynamic_loudness", bool(self.fm_var.get())),
+        ).pack(fill="x", padx=22, pady=8)
+
+        self.deess_var = ctk.BooleanVar(value=self.controls.fast_deess)
+        ctk.CTkSwitch(
+            sidebar,
+            text="Fast De-Ess & Tamer",
+            variable=self.deess_var,
+            progress_color="#34D399",
+            command=lambda: setattr(self.controls, "fast_deess", bool(self.deess_var.get())),
+        ).pack(fill="x", padx=22, pady=8)
+
+        ctk.CTkLabel(
+            sidebar, text="Output Tuning", text_color="#94A3B8", anchor="w", font=ctk.CTkFont(size=12)
+        ).pack(fill="x", padx=22, pady=(12, 4))
+        self._out_profile_map = {
+            "Laptop Speakers": "laptop",
+            "Headphones / IEMs": "headphones",
+            "External Speakers": "speakers",
+        }
+        self._out_profile_rev = {v: k for k, v in self._out_profile_map.items()}
+        self.output_tuning_menu = ctk.CTkOptionMenu(
+            sidebar,
+            values=list(self._out_profile_map.keys()),
+            command=self._select_output_profile,
+            fg_color="#131926",
+            button_color="#1F2940",
+            corner_radius=10,
+        )
+        self.output_tuning_menu.set(self._out_profile_rev.get(self.controls.output_profile, "External Speakers"))
+        self.output_tuning_menu.pack(fill="x", padx=20, pady=(0, 8))
+
+        ctk.CTkButton(
+            sidebar,
+            text="Import AutoEQ (.txt)",
+            command=self._import_autoeq,
+            fg_color="#131926",
+            hover_color="#1D2942",
+            corner_radius=10,
+            height=30,
+        ).pack(fill="x", padx=20, pady=(0, 6))
+
         # Bottom preset & bypass controls
         bottom = ctk.CTkFrame(sidebar, fg_color="transparent")
         bottom.pack(side="bottom", fill="x", padx=20, pady=22)
@@ -209,7 +258,7 @@ class AdaptiveAudioDashboard:
 
         self.hero_kicker = ctk.CTkLabel(
             hero,
-            text="Smart Auto-AI Active  ·  48 kHz Stereo  ·  -0.5 dBFS Safe Limiter",
+            text="Smart Auto-AI Active  ·  48 kHz Stereo  ·  4× True-Peak Limiter",
             text_color="#94A3B8",
             font=ctk.CTkFont(size=12),
             anchor="w",
@@ -418,6 +467,26 @@ class AdaptiveAudioDashboard:
         except Exception:
             pass
 
+    def _select_output_profile(self, choice: str) -> None:
+        key = self._out_profile_map.get(choice, "speakers")
+        self.controls.output_profile = key
+        if key == "laptop":
+            self.controls.headphone_crossfeed = False
+            self.cf_var.set(False)
+
+    def _import_autoeq(self) -> None:
+        path = filedialog.askopenfilename(filetypes=[("AutoEQ / Text", "*.txt *.csv"), ("All Files", "*.*")])
+        if not path:
+            return
+        try:
+            raw = Path(path).read_text(encoding="utf-8", errors="ignore")
+            parsed = parse_autoeq_to_10band_offsets(raw)
+            if parsed is not None:
+                offsets, _cnt, _label = parsed
+                self.controls.eq_user_offset_db = offsets
+        except Exception:
+            pass
+
     def _save_preset(self) -> None:
         path = filedialog.asksaveasfilename(defaultextension=".json", filetypes=[("JSON Preset", "*.json")])
         if path:
@@ -438,6 +507,12 @@ class AdaptiveAudioDashboard:
             self.dolby_var.set(self.controls.dolby_dialogue)
             self.night_var.set(self.controls.night_mode)
             self.cf_var.set(self.controls.headphone_crossfeed)
+            self.fm_var.set(self.controls.dynamic_loudness)
+            self.deess_var.set(self.controls.fast_deess)
+            if self.controls.output_profile in OUTPUT_PROFILES:
+                self.output_tuning_menu.set(
+                    self._out_profile_rev.get(self.controls.output_profile, "External Speakers")
+                )
             is_movie = self.controls.listening_mode == "movie_atmos"
             self.music_mode_btn.configure(
                 fg_color="#0F131D" if is_movie else "#121928",
@@ -467,7 +542,7 @@ class AdaptiveAudioDashboard:
         dom_idx = int(data.get("dominant_index", 0))
         prof = PROFILES[dom_idx]
         mode_lbl = "Smart Auto-AI Active" if self.controls.auto_mode else "Custom Manual Profile"
-        self.hero_kicker.configure(text=f"{mode_lbl}  ·  48 kHz Stereo  ·  -0.5 dBFS Safe Limiter")
+        self.hero_kicker.configure(text=f"{mode_lbl}  ·  48 kHz Stereo  ·  4× True-Peak Limiter")
         self.hero_title.configure(text=prof.name)
         self.hero_desc.configure(text=prof.description)
 
@@ -482,6 +557,7 @@ class AdaptiveAudioDashboard:
                 f"Live Acoustic Response  ·  "
                 f"Block: {data.get('block_ms', 0.0):.2f} ms  ·  "
                 f"Crest: {data.get('crest_db', 0.0):.1f} dB  ·  "
+                f"De-Ess: {data.get('deess_gr_db', 0.0):.1f} dB  ·  "
                 f"Limiter GR: {data.get('limiter_gr_db', 0.0):.1f} dB"
             )
         )

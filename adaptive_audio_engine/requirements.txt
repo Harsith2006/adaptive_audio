@@ -1,8 +1,9 @@
-# Adaptive Audio Engine - Python Dependencies (Windows Real-Time DSP)
+# Adaptive Audio Engine - Core Python Dependencies (Windows Real-Time DSP)
 sounddevice>=0.4.6
 numpy>=1.26.0
-scipy>=1.11.4
-librosa>=0.10.1
-onnxruntime>=1.16.3
 customtkinter>=5.2.2
 matplotlib>=3.8.2
+
+# Optional extras (engine automatically uses fast built-in fallbacks without these):
+# librosa>=0.10.1
+# onnxruntime>=1.16.3
