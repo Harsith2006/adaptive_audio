@@ -256,11 +256,16 @@ class TenBandParametricEQ:
         self.subsonic_hpf = StereoBiquadDF2T(
             compute_highpass_coeffs(HPF_CUTOFF_HZ, HPF_Q, self.sample_rate)
         )
-        # Stages 1..10: ISO 10-band peaking filters
-        self.bands: List[StereoBiquadDF2T] = [
-            StereoBiquadDF2T(compute_peaking_coeffs(fc, 0.0, self.q, self.sample_rate))
-            for fc in self.bands_hz
-        ]
+        # Stages 1..10: ISO 10-band EQ (31 Hz lowshelf, 62-8k peaking, 16 kHz highshelf)
+        self.bands: List[StereoBiquadDF2T] = []
+        for idx, fc in enumerate(self.bands_hz):
+            if idx == 0:
+                c = compute_lowshelf_coeffs(fc, 0.0, 0.71, self.sample_rate)
+            elif idx == len(self.bands_hz) - 1:
+                c = compute_highshelf_coeffs(fc, 0.0, 0.71, self.sample_rate)
+            else:
+                c = compute_peaking_coeffs(fc, 0.0, self.q, self.sample_rate)
+            self.bands.append(StereoBiquadDF2T(c))
         # Stages 11..13: Output-specific speaker/headphone compensation trims
         self.output_profile = "speakers"
         default_comp = OUTPUT_PROFILES["speakers"]["comp_filters"]
@@ -286,9 +291,13 @@ class TenBandParametricEQ:
             g = float(max(-15.0, min(15.0, gains_db[idx])))
             if abs(g - float(self.current_gains_db[idx])) > 1e-4:
                 self.current_gains_db[idx] = g
-                self.bands[idx].set_target(
-                    compute_peaking_coeffs(fc, g, self.q, self.sample_rate)
-                )
+                if idx == 0:
+                    c = compute_lowshelf_coeffs(fc, g, 0.71, self.sample_rate)
+                elif idx == len(self.bands_hz) - 1:
+                    c = compute_highshelf_coeffs(fc, g, 0.71, self.sample_rate)
+                else:
+                    c = compute_peaking_coeffs(fc, g, self.q, self.sample_rate)
+                self.bands[idx].set_target(c)
 
     def process_inplace(self, buf: np.ndarray, n_frames: int) -> None:
         """Zero-allocation DF2T cascade: HPF -> 10 parametric bands -> output compensation."""

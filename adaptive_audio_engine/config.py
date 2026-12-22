@@ -35,12 +35,12 @@ EQ_BANDS_HZ: Tuple[float, ...] = (
     31.0, 62.0, 125.0, 250.0, 500.0,
     1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
 )
-EQ_DEFAULT_Q: float = 1.41421356   # ~1-octave bandwidth
+EQ_DEFAULT_Q: float = 1.1          # Broad musical ~1.3-octave bandwidth (matches reference)
 
 # Psychoacoustic Harmonic Bass Synthesizer
 BASS_LPF_HZ: float = 110.0         # Crossover to isolate fundamental sub-bass
 BASS_HARMONIC_LOW_HZ: float = 100.0
-BASS_HARMONIC_HIGH_HZ: float = 220.0
+BASS_HARMONIC_HIGH_HZ: float = 260.0
 
 # Spatializer
 SPATIAL_MONO_CROSSOVER_HZ: float = 150.0  # Keep <150 Hz strictly mono-centered
@@ -88,57 +88,57 @@ class AudioProfile:
 PROFILES: Tuple[AudioProfile, ...] = (
     AudioProfile(
         name="Bass / Hip-Hop / EDM",
-        eq_gains_db=(1.5, 3.2, 2.8, 0.2, -0.8, 0.0, 0.8, 1.4, 1.6, 1.0),
-        bass_drive=0.65,
-        spatial_width=0.52,
-        vocal_clarity=0.42,
-        compression_amount=0.40,
-        description="Tight punchy bass without eating headroom, clean balanced highs.",
+        eq_gains_db=(6.0, 5.0, 3.0, 0.0, -1.0, 0.0, 1.0, 1.6, 1.8, 1.2),
+        bass_drive=0.80,
+        spatial_width=0.72,
+        vocal_clarity=0.45,
+        compression_amount=0.42,
+        description="Deep punchy low-end with smooth silky highs and full headroom protection.",
     ),
     AudioProfile(
         name="Pop / Electronic",
-        eq_gains_db=(0.8, 2.2, 1.8, 0.0, -0.4, 0.4, 1.0, 1.4, 1.6, 1.2),
-        bass_drive=0.45,
-        spatial_width=0.56,
-        vocal_clarity=0.52,
+        eq_gains_db=(3.0, 2.0, 1.0, 0.0, 0.0, 1.0, 1.6, 1.8, 1.8, 1.5),
+        bass_drive=0.55,
+        spatial_width=0.70,
+        vocal_clarity=0.55,
         compression_amount=0.42,
-        description="Warm, clear studio balance with smooth non-fatiguing air.",
+        description="Balanced warm studio clarity with punchy lows and smooth air.",
     ),
     AudioProfile(
         name="Jazz / Acoustic / Classical",
-        eq_gains_db=(0.0, 0.8, 0.6, 0.2, 0.0, 0.4, 0.8, 0.8, 1.0, 1.2),
-        bass_drive=0.16,
-        spatial_width=0.64,
-        vocal_clarity=0.42,
-        compression_amount=0.18,
-        description="Open natural headroom, authentic acoustic stage, gentle sheen.",
+        eq_gains_db=(1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.2, 1.2),
+        bass_drive=0.25,
+        spatial_width=0.76,
+        vocal_clarity=0.45,
+        compression_amount=0.20,
+        description="Open natural headroom, warm acoustic detail, and airy stereo stage.",
     ),
     AudioProfile(
         name="Rock / Metal",
-        eq_gains_db=(0.8, 2.0, 1.6, -0.6, -1.0, 0.6, 1.6, 1.6, 1.0, 0.6),
-        bass_drive=0.38,
-        spatial_width=0.52,
+        eq_gains_db=(3.0, 3.0, 1.0, -1.0, -0.5, 1.0, 2.0, 1.8, 1.4, 0.8),
+        bass_drive=0.45,
+        spatial_width=0.65,
         vocal_clarity=0.55,
-        compression_amount=0.45,
-        description="Crisp guitar energy, clean low-mids, controlled snare punch.",
+        compression_amount=0.46,
+        description="Guitar-forward energy, tight low-mids, and controlled snare punch.",
     ),
     AudioProfile(
         name="Speech / Podcast / Dialogue",
-        eq_gains_db=(-3.5, -2.5, -0.8, 0.0, 0.4, 1.6, 2.2, 1.0, -0.2, -0.8),
-        bass_drive=0.00,
-        spatial_width=0.18,
-        vocal_clarity=0.85,
-        compression_amount=0.55,
-        description="Warm, intimate center voice clarity without harshness or rumble.",
+        eq_gains_db=(-6.0, -4.0, -2.0, 0.0, 2.0, 3.5, 3.2, 0.8, -0.8, -1.5),
+        bass_drive=0.05,
+        spatial_width=0.20,
+        vocal_clarity=0.90,
+        compression_amount=0.58,
+        description="Clear forward center voice with rumble cut and controlled highs.",
     ),
     AudioProfile(
         name="Movie / Cinematic",
-        eq_gains_db=(1.5, 2.8, 2.0, 0.0, -0.5, 1.0, 1.8, 1.2, 1.2, 1.0),
-        bass_drive=0.55,
-        spatial_width=0.72,
+        eq_gains_db=(5.0, 4.0, 2.0, 0.0, -0.8, 0.2, 1.5, 1.6, 1.8, 1.5),
+        bass_drive=0.68,
+        spatial_width=0.88,
         vocal_clarity=0.72,
-        compression_amount=0.48,
-        description="Spacious Atmos-style 3D room width with locked natural dialogue.",
+        compression_amount=0.50,
+        description="Wide Atmos-style 3D soundstage with locked, forward dialogue.",
     ),
 )
 
@@ -149,11 +149,11 @@ PROFILES: Tuple[AudioProfile, ...] = (
 OUTPUT_PROFILES: Dict[str, Dict[str, object]] = {
     "laptop": {
         "label": "Laptop Speakers",
-        "hpf_hz": 75.0,
+        "hpf_hz": 115.0,
         "comp_filters": (
-            (125.0, 1.1, 1.5),
-            (650.0, 1.8, -2.4),
-            (2800.0, 2.2, -1.4),
+            (160.0, 1.0, 1.8),
+            (680.0, 1.6, -3.2),
+            (3800.0, 1.6, -4.5),
         ),
     },
     "headphones": {
@@ -275,16 +275,20 @@ class UserControls:
     output_profile: str = "speakers"  # "laptop", "headphones", or "speakers"
     auto_mode: bool = True
     manual_profile_index: int = 0
-    bass_punch: float = 0.62          # 0.0 - 1.0 slider
-    spatial_width: float = 0.58       # 0.0 - 1.0 slider
-    vocal_clarity: float = 0.50       # 0.0 - 1.0 slider
+    bass_punch: float = 0.75          # 0.0 - 1.0 slider
+    spatial_width: float = 0.72       # 0.0 - 1.0 slider
+    vocal_clarity: float = 0.60       # 0.0 - 1.0 slider
+    air_clarity: float = 0.38         # 0.0 - 1.0 squeak-free 9 kHz air high-shelf
+    dynamics: float = 0.40            # 0.0 - 1.0 multiband glue / punch control
+    genre_eq_amount: float = 0.80     # 0.0 - 1.0 profile EQ depth multiplier
+    match_level: bool = False         # Loudness-matched A/B bypass comparison
     dolby_dialogue: bool = False      # Center-channel series opto leveler & warm presence
     dynamic_loudness: bool = True     # Fletcher-Munson ISO 226 dynamic equal-loudness contour
-    fast_deess: bool = True           # Fast per-block 6.8 kHz de-esser & 3.4 kHz resonance tamer
-    loudness_boost_db: float = 0.0    # 0.0 - 18.0 dB quiet-movie loudness boost
+    fast_deess: bool = True           # Fast per-block 6.8 kHz de-esser, 3.2 kHz resonance & 8.2 kHz de-harsh
+    loudness_boost_db: float = 6.0    # 0.0 - 18.0 dB quiet-movie loudness boost
     night_mode: bool = False          # Automatic upward AGC / quiet-dialogue leveler
     headphone_crossfeed: bool = False
-    bypass: bool = False              # Instant A/B loudness-matched bypass
+    bypass: bool = False              # Instant A/B raw vs enhanced bypass
     eq_user_offset_db: List[float] = field(default_factory=lambda: [0.0] * 10)
     output_device_index: int | None = None
 
@@ -297,6 +301,10 @@ class UserControls:
             "bass_punch": round(self.bass_punch, 4),
             "spatial_width": round(self.spatial_width, 4),
             "vocal_clarity": round(self.vocal_clarity, 4),
+            "air_clarity": round(self.air_clarity, 4),
+            "dynamics": round(self.dynamics, 4),
+            "genre_eq_amount": round(self.genre_eq_amount, 4),
+            "match_level": self.match_level,
             "dolby_dialogue": self.dolby_dialogue,
             "dynamic_loudness": self.dynamic_loudness,
             "fast_deess": self.fast_deess,
@@ -323,6 +331,10 @@ class UserControls:
         self.bass_punch = float(min(1.0, max(0.0, data.get("bass_punch", self.bass_punch))))
         self.spatial_width = float(min(1.0, max(0.0, data.get("spatial_width", self.spatial_width))))
         self.vocal_clarity = float(min(1.0, max(0.0, data.get("vocal_clarity", self.vocal_clarity))))
+        self.air_clarity = float(min(1.0, max(0.0, data.get("air_clarity", self.air_clarity))))
+        self.dynamics = float(min(1.0, max(0.0, data.get("dynamics", self.dynamics))))
+        self.genre_eq_amount = float(min(1.0, max(0.0, data.get("genre_eq_amount", self.genre_eq_amount))))
+        self.match_level = bool(data.get("match_level", self.match_level))
         self.dolby_dialogue = bool(data.get("dolby_dialogue", self.dolby_dialogue))
         self.dynamic_loudness = bool(data.get("dynamic_loudness", self.dynamic_loudness))
         self.fast_deess = bool(data.get("fast_deess", self.fast_deess))

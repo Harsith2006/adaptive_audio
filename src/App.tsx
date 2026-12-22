@@ -86,7 +86,7 @@ export default function App() {
   const [bassEnabled, setBassEnabled] = useState(true);
   const [surroundEnabled, setSurroundEnabled] = useState(true);
   const [vocalEnabled, setVocalEnabled] = useState(true);
-  const [boostEnabled, setBoostEnabled] = useState(false);
+  const [boostEnabled, setBoostEnabled] = useState(true);
 
   // Live VB-Cable / Windows speaker routing state (Chrome / Edge)
   const [deviceList, setDeviceList] = useState<ScannedAudioDevices>({
@@ -99,6 +99,8 @@ export default function App() {
   const [selectedInputId, setSelectedInputId] = useState('');
   const [selectedOutputId, setSelectedOutputId] = useState('');
   const [scanningDevices, setScanningDevices] = useState(false);
+  const [testChimeStatus, setTestChimeStatus] = useState<string | null>(null);
+  const [testChimeTone, setTestChimeTone] = useState<'ok' | 'warn' | 'err'>('ok');
 
   const engineRef = useRef<WebAudioDspEngine | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -121,6 +123,9 @@ export default function App() {
     deEssGrDb: 0,
     resTamerGrDb: 0,
     blockLatencyMs: 10.67,
+    postRmsDb: -75,
+    ctxState: 'idle',
+    ctxSampleRate: 48000,
   });
 
   const [eqImportStatus, setEqImportStatus] = useState<string | null>(null);
@@ -129,6 +134,9 @@ export default function App() {
     probabilities: [...telemetryRef.current.probabilities],
     dominantIndex: telemetryRef.current.dominantIndex,
     rmsDb: -75,
+    postRmsDb: -75,
+    ctxState: 'idle',
+    ctxSampleRate: 48000,
     crestDb: 12,
     centroidHz: 1850,
     rolloffHz: 4200,
@@ -148,6 +156,9 @@ export default function App() {
         probabilities: [...snap.probabilities],
         dominantIndex: snap.dominantIndex,
         rmsDb: snap.rmsDb,
+        postRmsDb: snap.postRmsDb,
+        ctxState: snap.ctxState,
+        ctxSampleRate: snap.ctxSampleRate,
         crestDb: snap.crestDb,
         centroidHz: snap.centroidHz,
         rolloffHz: snap.rolloffHz,
@@ -173,7 +184,7 @@ export default function App() {
       vocalClarity: vocalEnabled ? controls.vocalClarity : 0,
       dolbyDialogue: vocalEnabled && controls.dolbyDialogue,
       loudnessBoostDb: boostEnabled ? controls.loudnessBoostDb : 0,
-      nightMode: boostEnabled || controls.nightMode,
+      nightMode: controls.nightMode,
     };
     engineRef.current?.applyControls(effective);
   }, [controls, bassEnabled, surroundEnabled, vocalEnabled, boostEnabled]);
@@ -182,16 +193,17 @@ export default function App() {
     const probs = controls.autoMode
       ? meterSnapshot.probabilities
       : PROFILES.map((_, idx) => (idx === controls.manualProfileIndex ? 1 : 0));
-    return blendProfileParams(probs, controls.eqUserOffsetDb);
-  }, [controls.autoMode, controls.manualProfileIndex, controls.eqUserOffsetDb, meterSnapshot.probabilities]);
+    return blendProfileParams(probs, controls.eqUserOffsetDb, controls.genreEqAmount);
+  }, [controls.autoMode, controls.manualProfileIndex, controls.eqUserOffsetDb, controls.genreEqAmount, meterSnapshot.probabilities]);
 
   const activeProfile = PROFILES[activeBlended.dominantIndex] ?? PROFILES[0];
   const activeAccent = PROFILE_ACCENTS[activeBlended.dominantIndex] ?? '#38BDF8';
 
   const handleStartSynth = async (kind: Exclude<AudioSourceKind, 'file' | 'mic'>) => {
     setSourceError(null);
+    setTestChimeStatus(null);
     try {
-      await engineRef.current?.startSynth(kind);
+      await engineRef.current?.startSynth(kind, selectedOutputId || '');
       setActiveSource(kind);
     } catch (err) {
       setSourceError(err instanceof Error ? err.message : 'Unable to start audio.');
@@ -200,8 +212,9 @@ export default function App() {
 
   const handleStartMic = async () => {
     setSourceError(null);
+    setTestChimeStatus(null);
     try {
-      await engineRef.current?.startMic();
+      await engineRef.current?.startMic(selectedOutputId || '');
       setActiveSource('mic');
     } catch {
       setSourceError('Microphone access was blocked or unavailable.');
@@ -210,11 +223,72 @@ export default function App() {
 
   const handleUploadFile = async (file: File) => {
     setSourceError(null);
+    setTestChimeStatus(null);
     try {
-      await engineRef.current?.startFile(file);
+      await engineRef.current?.startFile(file, selectedOutputId || '');
       setActiveSource('file');
     } catch {
       setSourceError('Could not decode the selected audio file.');
+    }
+  };
+
+  const handleTestOutputChime = async () => {
+    setSourceError(null);
+    setTestChimeTone('ok');
+    setTestChimeStatus('Playing Left → Right → Both...');
+    try {
+      const res = await engineRef.current?.playTestChime(selectedOutputId || '');
+      if (!res?.ok) {
+        setTestChimeTone('err');
+        setTestChimeStatus(
+          `Audio blocked by browser (${res?.state ?? 'suspended'}${res?.error ? `: ${res.error}` : ''}). Click inside page or open this link in a new Chrome/Edge tab.`,
+        );
+        return;
+      }
+      const picked = deviceList.outputs.find((d) => d.deviceId === selectedOutputId)?.label || 'System Default';
+      if (res.usedFallback) {
+        setTestChimeTone('warn');
+        setTestChimeStatus(
+          `Web Audio stayed "${res.state}", so played direct WAV beep → ${res.routed ? picked : 'System Default'}.`,
+        );
+        return;
+      }
+      if (selectedOutputId && !res.routed) {
+        setTestChimeTone('warn');
+        setTestChimeStatus(
+          `Played on System Default (${res.sampleRate} Hz). This embedded frame blocks switching directly to "${picked}" — open the app URL in a new Chrome/Edge tab to route headphones directly.`,
+        );
+        return;
+      }
+      setTestChimeTone('ok');
+      setTestChimeStatus(`Played L/R chime → ${picked} (${res.sampleRate} Hz, ${res.state})`);
+    } catch (err) {
+      setTestChimeTone('err');
+      setTestChimeStatus(err instanceof Error ? err.message : 'Could not play test chime.');
+    }
+  };
+
+  const handleDirectHtmlBeep = async () => {
+    setSourceError(null);
+    setTestChimeTone('ok');
+    setTestChimeStatus('Playing direct speaker beep...');
+    try {
+      const res = await engineRef.current?.playDirectHtmlBeep(selectedOutputId || '');
+      if (!res?.ok) {
+        setTestChimeTone('err');
+        setTestChimeStatus(`Direct beep blocked: ${res?.error ?? 'unknown error'}. Check site sound permission.`);
+        return;
+      }
+      const picked = deviceList.outputs.find((d) => d.deviceId === selectedOutputId)?.label || 'System Default';
+      setTestChimeTone(res.routed ? 'ok' : 'warn');
+      setTestChimeStatus(
+        res.routed
+          ? `Direct WAV beep sent → ${picked} (bypasses Web Audio DSP).`
+          : `Direct WAV beep sent → System Default (browser blocked switching to "${picked}").`,
+      );
+    } catch (err) {
+      setTestChimeTone('err');
+      setTestChimeStatus(err instanceof Error ? err.message : 'Direct beep failed.');
     }
   };
 
@@ -233,9 +307,7 @@ export default function App() {
       if (scanned.detectedCableInputId && !selectedInputId) {
         setSelectedInputId(scanned.detectedCableInputId);
       }
-      if (scanned.detectedSpeakerOutputId && !selectedOutputId) {
-        setSelectedOutputId(scanned.detectedSpeakerOutputId);
-      }
+      // Keep System Default ("") unless the user manually picks a device — prevents routing to a silent HDMI/digital output.
     } catch {
       setSourceError('Could not scan audio devices in this browser.');
     } finally {
@@ -246,11 +318,19 @@ export default function App() {
   const selectedOutputIsCable = deviceList.outputs.some(
     (d) => d.deviceId === selectedOutputId && /cable/i.test(d.label),
   );
+  const cableOutputDetected = deviceList.outputs.some((d) => /cable input/i.test(d.label));
 
   const handleStartLiveDevice = async () => {
     setSourceError(null);
     if (selectedOutputIsCable) {
       setSourceError('Pick your real speakers or headphones as Output (never VB-Cable) to prevent feedback.');
+      return;
+    }
+    const pickedInput = deviceList.inputs.find((d) => d.deviceId === selectedInputId);
+    if (pickedInput && /\bmic\b|microphone|array/i.test(pickedInput.label) && !/cable/i.test(pickedInput.label)) {
+      setSourceError(
+        `"${pickedInput.label}" is a microphone — routing a live mic to speakers causes buzzing feedback. Pick "CABLE Output" instead, or use headphones.`,
+      );
       return;
     }
     try {
@@ -346,6 +426,14 @@ export default function App() {
             typeof parsed.spatialWidth === 'number' ? Math.max(0, Math.min(1, parsed.spatialWidth)) : prev.spatialWidth,
           vocalClarity:
             typeof parsed.vocalClarity === 'number' ? Math.max(0, Math.min(1, parsed.vocalClarity)) : prev.vocalClarity,
+          airClarity:
+            typeof parsed.airClarity === 'number' ? Math.max(0, Math.min(1, parsed.airClarity)) : prev.airClarity,
+          dynamics:
+            typeof parsed.dynamics === 'number' ? Math.max(0, Math.min(1, parsed.dynamics)) : prev.dynamics,
+          genreEqAmount:
+            typeof parsed.genreEqAmount === 'number' ? Math.max(0, Math.min(1, parsed.genreEqAmount)) : prev.genreEqAmount,
+          matchLevel:
+            typeof parsed.matchLevel === 'boolean' ? parsed.matchLevel : prev.matchLevel,
           dolbyDialogue:
             typeof parsed.dolbyDialogue === 'boolean' ? parsed.dolbyDialogue : prev.dolbyDialogue,
           dynamicLoudness:
@@ -731,7 +819,20 @@ export default function App() {
                   }`}
                 >
                   <Sliders className="w-3.5 h-3.5" />
-                  {controls.fastDeess ? 'Fast De-Ess: ON' : 'Fast De-Ess'}
+                  {controls.fastDeess ? 'Anti-Squeak & De-Harsh: ON' : 'Anti-Squeak & De-Harsh'}
+                </button>
+
+                <button
+                  onClick={() => setControls((c) => ({ ...c, matchLevel: !c.matchLevel }))}
+                  title="Match Raw vs Enhanced volume when comparing A/B bypass"
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold border transition-all cursor-pointer whitespace-nowrap ${
+                    controls.matchLevel
+                      ? 'bg-[#F59E0B]/15 border-[#F59E0B] text-[#FBBF24]'
+                      : 'bg-[#101521] border-[#25314B] text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Activity className="w-3.5 h-3.5" />
+                  {controls.matchLevel ? 'Match A/B: ON' : 'Match A/B'}
                 </button>
 
                 <button
@@ -746,6 +847,116 @@ export default function App() {
                   {controls.autoMode ? 'Auto-AI: ON' : 'Enable Auto-AI'}
                 </button>
               </div>
+
+              {/* Direct Output Device Selector & Instant L/R Sound Verification */}
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 pt-4 border-t border-[#1F2940]/80 min-w-0">
+                <div className="flex items-center gap-2 text-xs font-medium text-slate-300 whitespace-nowrap shrink-0">
+                  <Volume2 className="w-3.5 h-3.5 text-[#38BDF8]" />
+                  <span>Play Audio To:</span>
+                </div>
+                <select
+                  value={selectedOutputId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSelectedOutputId(nextId);
+                    setTestChimeStatus(null);
+                    if (!deviceList.outputs.some((d) => d.deviceId === nextId && /cable/i.test(d.label))) {
+                      void engineRef.current?.setOutputDevice(nextId);
+                    }
+                  }}
+                  aria-label="Play audio to output device"
+                  className="flex-1 min-w-0 rounded-xl bg-[#0A0D14] border border-[#243047] px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-[#38BDF8]"
+                >
+                  <option value="">System Default (Speakers / Headphones)</option>
+                  {deviceList.outputs
+                    .filter((d) => !/cable/i.test(d.label))
+                    .map((d) => (
+                      <option key={d.deviceId} value={d.deviceId}>
+                        {d.label || `Audio Output (${d.deviceId.slice(0, 6)})`}
+                      </option>
+                    ))}
+                </select>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleTestOutputChime}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold bg-[#0284C7] text-white hover:bg-[#0EA5E9] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Play className="w-3 h-3 fill-current" />
+                    Test L/R
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDirectHtmlBeep}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold border border-[#25314B] bg-[#101521] text-slate-100 hover:border-[#34D399] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Volume2 className="w-3 h-3 text-[#34D399]" />
+                    Direct Beep
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleScanDevices(true)}
+                    disabled={scanningDevices}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold border border-[#25314B] bg-[#101521] text-slate-200 hover:border-[#38BDF8] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+                  >
+                    {scanningDevices ? 'Scanning...' : 'Find Devices'}
+                  </button>
+                  {selectedOutputId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedOutputId('');
+                        setTestChimeStatus(null);
+                        void engineRef.current?.setOutputDevice('');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-medium border border-[#25314B] bg-[#101521] text-slate-300 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      Use Default
+                    </button>
+                  )}
+                </div>
+              </div>
+              {(activeSource || meterSnapshot.ctxState !== 'idle') && (
+                <div className="flex flex-wrap items-center gap-3 -mt-1 text-xs text-slate-300">
+                  <span className="whitespace-nowrap">
+                    Output: <strong className={meterSnapshot.ctxState === 'running' ? 'text-[#34D399]' : 'text-amber-300'}>{meterSnapshot.ctxState}</strong> · {meterSnapshot.ctxSampleRate} Hz
+                  </span>
+                  {activeSource && (
+                    <>
+                      <div className="flex-1 min-w-[120px] max-w-[260px] h-2 rounded-full bg-[#0A0D14] border border-[#1F2940] overflow-hidden">
+                        <div
+                          className="h-full bg-gradient-to-r from-[#38BDF8] to-[#34D399] transition-all duration-75"
+                          style={{ width: `${Math.max(0, Math.min(100, ((meterSnapshot.postRmsDb + 60) / 60) * 100))}%` }}
+                        />
+                      </div>
+                      <span className="tabular-nums text-slate-400">
+                        {meterSnapshot.postRmsDb <= -74 ? 'No signal (-∞)' : `${meterSnapshot.postRmsDb.toFixed(1)} dB`}
+                      </span>
+                    </>
+                  )}
+                </div>
+              )}
+              {cableOutputDetected && !selectedOutputId && (
+                <div className="text-xs text-amber-300/90 -mt-1">
+                  VB-Cable detected: if you hear zero sound even on Direct Beep, check Windows Sound Output is set to your Speakers/Headphones (not CABLE Input), or click Find Devices and pick your headphones.
+                </div>
+              )}
+              {testChimeStatus && (
+                <div
+                  className={`text-xs -mt-2 ${
+                    testChimeTone === 'err'
+                      ? 'text-rose-300'
+                      : testChimeTone === 'warn'
+                        ? 'text-amber-300'
+                        : 'text-[#34D399]'
+                  }`}
+                >
+                  {testChimeStatus}
+                </div>
+              )}
+              {sourceError && (
+                <div className="text-xs text-rose-300 -mt-2">{sourceError}</div>
+              )}
             </section>
 
             {/* 6 Modern Interactive Profile Tiles */}
@@ -832,14 +1043,14 @@ export default function App() {
               </div>
             </section>
 
-            {/* Core Nahimic Enhancers (4 Rotary Dials + Live 3D Soundstage Orb) */}
+            {/* Core Enhancers (4 Box Sliders + Live 3D Soundstage Orb) */}
             <section className="grid grid-cols-1 xl:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] gap-5">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <RotaryDial
                   label="Bass Boost"
                   description="Harmonic sub-bass punch tuned for small speakers"
                   value={Math.round(controls.bassPunch * 100)}
-                  defaultValue={55}
+                  defaultValue={75}
                   accent="#38BDF8"
                   enabled={bassEnabled}
                   onToggle={setBassEnabled}
@@ -849,7 +1060,7 @@ export default function App() {
                   label="Surround Sound"
                   description="Phase-safe M/S stereo widening above 150 Hz"
                   value={Math.round(controls.spatialWidth * 100)}
-                  defaultValue={50}
+                  defaultValue={72}
                   accent="#818CF8"
                   enabled={surroundEnabled}
                   onToggle={setSurroundEnabled}
@@ -859,7 +1070,7 @@ export default function App() {
                   label="Voice Clarity"
                   description="Natural center dialogue & warm presence"
                   value={Math.round(controls.vocalClarity * 100)}
-                  defaultValue={65}
+                  defaultValue={60}
                   accent="#34D399"
                   enabled={vocalEnabled}
                   onToggle={setVocalEnabled}
@@ -869,7 +1080,7 @@ export default function App() {
                   label="Volume Boost"
                   description="Up to +18 dB loud boost + auto quiet-voice lift"
                   value={Math.round((controls.loudnessBoostDb / 18) * 100)}
-                  defaultValue={50}
+                  defaultValue={33}
                   accent="#F59E0B"
                   enabled={boostEnabled}
                   onToggle={(on) => {
@@ -932,6 +1143,40 @@ export default function App() {
                   </span>
                 </div>
               </div>
+            </section>
+
+            {/* Studio Fine-Tuning (3 Squeak-Free Precision Sliders) */}
+            <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <RotaryDial
+                label="Profile Strength"
+                description="Blend AI/manual genre EQ from clean flat (0%) to full curve (100%)"
+                value={Math.round(controls.genreEqAmount * 100)}
+                defaultValue={80}
+                accent="#60A5FA"
+                enabled={controls.genreEqAmount > 0}
+                onToggle={(on) => setControls((c) => ({ ...c, genreEqAmount: on ? 0.8 : 0 }))}
+                onChange={(v) => setControls((c) => ({ ...c, genreEqAmount: v / 100 }))}
+              />
+              <RotaryDial
+                label="Air Clarity"
+                description="Smooth 9 kHz air shelf with auto anti-squeak pullback at high volume"
+                value={Math.round(controls.airClarity * 100)}
+                defaultValue={38}
+                accent="#A78BFA"
+                enabled={controls.airClarity > 0}
+                onToggle={(on) => setControls((c) => ({ ...c, airClarity: on ? 0.38 : 0 }))}
+                onChange={(v) => setControls((c) => ({ ...c, airClarity: v / 100 }))}
+              />
+              <RotaryDial
+                label="Dynamics"
+                description="Controls punchy multiband glue independent of Night Mode"
+                value={Math.round(controls.dynamics * 100)}
+                defaultValue={40}
+                accent="#2DD4BF"
+                enabled={controls.dynamics > 0}
+                onToggle={(on) => setControls((c) => ({ ...c, dynamics: on ? 0.4 : 0 }))}
+                onChange={(v) => setControls((c) => ({ ...c, dynamics: v / 100 }))}
+              />
             </section>
 
             {/* Sleek Live Spectrum Visualizer Bar */}
@@ -1069,8 +1314,8 @@ export default function App() {
                     onChange={(e) => {
                       const nextId = e.target.value;
                       setSelectedOutputId(nextId);
-                      if (activeSource === 'device' && !deviceList.outputs.some((d) => d.deviceId === nextId && /cable/i.test(d.label))) {
-                        engineRef.current?.setOutputDevice(nextId);
+                      if (!deviceList.outputs.some((d) => d.deviceId === nextId && /cable/i.test(d.label))) {
+                        void engineRef.current?.setOutputDevice(nextId);
                       }
                     }}
                     className="w-full rounded-xl bg-[#0A0D14] border border-[#243047] px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-[#38BDF8]"
@@ -1195,6 +1440,7 @@ export default function App() {
               onChange={(e) => {
                 const f = e.target.files?.[0];
                 if (f) handleUploadFile(f);
+                e.target.value = '';
               }}
             />
 

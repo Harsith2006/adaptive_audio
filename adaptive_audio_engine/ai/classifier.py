@@ -155,6 +155,7 @@ class AudioClassifierWorker:
 
         # Smoothed probability state (EMA across 500 ms ticks prevents jitter)
         self._smoothed_probs = np.array([0.16, 0.24, 0.16, 0.14, 0.14, 0.16], dtype=np.float32)
+        self._stable_dom_idx = 1
         self._latest_result = blend_profiles(self._smoothed_probs)
         self._latest_result.backend_name = self._backend_name
 
@@ -244,7 +245,14 @@ class AudioClassifierWorker:
 
         # Smooth transition (EMA alpha = 0.35 every 500 ms -> fluid ~1.5 s adaptation)
         self._smoothed_probs = 0.65 * self._smoothed_probs + 0.35 * raw_probs
+        cand_dom = int(np.argmax(self._smoothed_probs))
+        if (
+            cand_dom != self._stable_dom_idx
+            and float(self._smoothed_probs[cand_dom]) > float(self._smoothed_probs[self._stable_dom_idx]) * 1.25
+        ):
+            self._stable_dom_idx = cand_dom
         result = blend_profiles(self._smoothed_probs)
+        result.dominant_index = self._stable_dom_idx
         result.backend_name = self._backend_name
         result.features = feat
         self._latest_result = result

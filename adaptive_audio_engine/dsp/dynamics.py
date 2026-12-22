@@ -96,27 +96,33 @@ class DynamicsProcessor:
         self.dynamic_loudness = True
         self._fm_low_gain_db = 0.0
         self._fm_high_gain_db = 0.0
-        self._fm_low_shelf = StereoBiquadDF2T(compute_lowshelf_coeffs(85.0, 0.0, 0.7071, self.sample_rate))
-        self._fm_high_shelf = StereoBiquadDF2T(compute_highshelf_coeffs(9000.0, 0.0, 0.7071, self.sample_rate))
+        self._fm_low_shelf = StereoBiquadDF2T(compute_lowshelf_coeffs(100.0, 0.0, 0.7071, self.sample_rate))
+        self._fm_high_shelf = StereoBiquadDF2T(compute_highshelf_coeffs(10000.0, 0.0, 0.7071, self.sample_rate))
 
-        # Fast per-block dynamic De-Esser (6.8 kHz) & Harshness/Resonance Tamer (3.4 kHz)
+        # Fast per-block dynamic De-Esser (6.8 kHz), Harshness/Resonance Tamer (3.2 kHz),
+        # and independent broad De-Harsh notch (8.2 kHz, Q=1.2) — zero shared filter state!
         self.fast_deess = True
         self._deess_hp = _StereoOnePoleLP(5000.0, self.sample_rate)
         self._deess_lp = _StereoOnePoleLP(9500.0, self.sample_rate)
-        self._res_hp = _StereoOnePoleLP(2400.0, self.sample_rate)
-        self._res_lp = _StereoOnePoleLP(4800.0, self.sample_rate)
+        self._res_hp = _StereoOnePoleLP(3000.0, self.sample_rate)
+        self._res_lp = _StereoOnePoleLP(5200.0, self.sample_rate)
+        self._deharsh_hp = _StereoOnePoleLP(5500.0, self.sample_rate)
+        self._deharsh_lp = _StereoOnePoleLP(11000.0, self.sample_rate)
         self._deess_env_db = 0.0
         self._res_env_db = 0.0
+        self._deharsh_env_db = 0.0
         self.deess_gr_db = 0.0
         self.res_tamer_gr_db = 0.0
-        self._deess_filter = StereoBiquadDF2T(compute_peaking_coeffs(6800.0, 0.0, 3.0, self.sample_rate))
-        self._res_tamer_filter = StereoBiquadDF2T(compute_peaking_coeffs(3400.0, 0.0, 2.8, self.sample_rate))
+        self._deess_filter = StereoBiquadDF2T(compute_peaking_coeffs(6800.0, 0.0, 1.8, self.sample_rate))
+        self._res_tamer_filter = StereoBiquadDF2T(compute_peaking_coeffs(3800.0, 0.0, 2.0, self.sample_rate))
+        self._deharsh_filter = StereoBiquadDF2T(compute_peaking_coeffs(8500.0, 0.0, 1.1, self.sample_rate))
 
         # Target parameters
         self.compression_amount = 0.4
         self.night_mode = False
         self.boost_db = 0.0
         self.sib_cut_db = 0.0
+        self.laptop_mode = False
         self._agc_gain_db = 0.0
         self._hiss_lp = _StereoOnePoleLP(16500.0, self.sample_rate)
 
@@ -132,6 +138,7 @@ class DynamicsProcessor:
         sib_cut_db: float = 0.0,
         dynamic_loudness: bool = True,
         fast_deess: bool = True,
+        laptop_mode: bool = False,
     ) -> None:
         self.compression_amount = float(max(0.0, min(1.0, compression_amount)))
         self.night_mode = bool(night_mode)
@@ -139,6 +146,7 @@ class DynamicsProcessor:
         self.sib_cut_db = float(max(0.0, min(8.0, sib_cut_db)))
         self.dynamic_loudness = bool(dynamic_loudness)
         self.fast_deess = bool(fast_deess)
+        self.laptop_mode = bool(laptop_mode)
 
     @staticmethod
     def _max_intersample_peak(p0: float, p1: float, p2: float, p3: float) -> float:
@@ -190,61 +198,72 @@ class DynamicsProcessor:
         crest_norm = max(0.0, min(1.0, (self.current_crest_db - 6.0) / 10.0))
         effective_amt = base_amt * (0.45 + 0.55 * crest_norm)
 
-        # Slow 2-second crest-factor auto-boost scaling: protects loud/compressed ("kuthu"/EDM)
-        # tracks from limiter buzz while preserving full clean lift on quiet dynamic movies.
-        crest_alpha = 1.0 - math.exp(-n_frames / (2.0 * self.sample_rate))
-        self._crest_smooth_db += crest_alpha * (self.current_crest_db - self._crest_smooth_db)
-        self.boost_auto_scale = max(0.4, min(1.0, (self._crest_smooth_db - 1.0) / 8.0))
-
-        # Automatic quiet-movie upward AGC (strict noise gate at -42 dBFS so hiss/silence is NEVER boosted)
+        # Gentle auto-scale (floor 0.78): keeps loud Tamil kuthu & rap FULL without canceling Boost
         rms_db = 20.0 * math.log10(max(self._rms_acc, 1e-6))
+        crest_alpha = 1.0 - math.exp(-n_frames / (1.8 * self.sample_rate))
+        self._crest_smooth_db += crest_alpha * (self.current_crest_db - self._crest_smooth_db)
+        crest_scale = max(0.78, min(1.0, (self._crest_smooth_db - 0.5) / 7.5))
+        loud_track_scale = max(0.78, min(1.0, (-2.0 - rms_db) / 10.0))
+        self.boost_auto_scale = min(crest_scale, loud_track_scale)
+
+        # Automatic quiet-melody upward AGC (strict -46 dBFS gate so silent gaps stay dead quiet)
         sense_db = self.lufs_i if self._kw_ms_i > 1e-9 else rms_db
-        if self.night_mode and rms_db > -42.0:
+        if self.night_mode and rms_db > -46.0:
             target_rms_db = -15.5
             desired_agc = max(0.0, min(10.0, target_rms_db - sense_db))
         else:
             desired_agc = 0.0
-        # Smooth upward lift (~450 ms) and fast ducking on silence/peaks (~60 ms)
-        coeff = 0.04 if desired_agc > self._agc_gain_db else 0.30
+        coeff = 0.04 if desired_agc > self._agc_gain_db else 0.18
         self._agc_gain_db += coeff * (desired_agc - self._agc_gain_db)
 
-        # Asymmetric boost smoothing (100 ms duck down / 300 ms gentle lift) + per-sample linear ramp
-        desired_boost_db = min(
-            18.0, (self.boost_db + (self._agc_gain_db if self.night_mode else 0.0)) * self.boost_auto_scale
+        is_lap = self.laptop_mode
+        boost_norm = self.boost_db / 18.0
+        safe_boost_db = (
+            boost_norm * 9.0 * self.boost_auto_scale
+            if is_lap
+            else boost_norm * 12.0 * self.boost_auto_scale
         )
-        boost_tau = 0.100 if desired_boost_db < self._eff_boost_db else 0.300
+        safe_agc_db = (
+            min(2.5 if is_lap else 4.5, self._agc_gain_db) * self.boost_auto_scale
+            if self.night_mode
+            else 0.0
+        )
+        desired_boost_db = min(10.5 if is_lap else 14.0, safe_boost_db + safe_agc_db)
+        boost_tau = 0.380 if desired_boost_db < self._eff_boost_db else 0.250
         boost_alpha = 1.0 - math.exp(-n_frames / (boost_tau * self.sample_rate))
         self._eff_boost_db += boost_alpha * (desired_boost_db - self._eff_boost_db)
         boost_lin = self._prev_boost_lin
         next_boost_lin = 10.0 ** (min(18.0, self._eff_boost_db) / 20.0)
         d_boost = (next_boost_lin - boost_lin) / n_frames
 
-        # Fletcher-Munson dynamic equal-loudness contour (noise-gated @ -44 dBFS)
+        # Fletcher-Munson dynamic equal-loudness contour (capped gently on Laptop to avoid rattle & squeak)
         if self.dynamic_loudness and rms_db > -44.0:
             fm_norm = max(0.0, min(1.0, (-14.0 - rms_db) / 26.0))
-            target_low = 4.2 * fm_norm
-            target_high = 2.2 * fm_norm
+            target_low = (2.0 if is_lap else 6.0) * fm_norm
+            target_high = (1.5 if is_lap else 4.0) * fm_norm
         else:
             target_low = 0.0
             target_high = 0.0
-        next_low = self._fm_low_gain_db + 0.12 * (target_low - self._fm_low_gain_db)
-        next_high = self._fm_high_gain_db + 0.12 * (target_high - self._fm_high_gain_db)
+        next_low = self._fm_low_gain_db + 0.16 * (target_low - self._fm_low_gain_db)
+        next_high = self._fm_high_gain_db + 0.16 * (target_high - self._fm_high_gain_db)
         if abs(next_low - self._fm_low_gain_db) > 0.08 or (next_low == 0.0 and self._fm_low_gain_db != 0.0):
             self._fm_low_gain_db = next_low
-            self._fm_low_shelf.set_target(compute_lowshelf_coeffs(85.0, next_low, 0.7071, self.sample_rate))
+            self._fm_low_shelf.set_target(compute_lowshelf_coeffs(100.0, next_low, 0.7071, self.sample_rate))
         if abs(next_high - self._fm_high_gain_db) > 0.08 or (next_high == 0.0 and self._fm_high_gain_db != 0.0):
             self._fm_high_gain_db = next_high
-            self._fm_high_shelf.set_target(compute_highshelf_coeffs(9000.0, next_high, 0.7071, self.sample_rate))
+            self._fm_high_shelf.set_target(compute_highshelf_coeffs(10000.0, next_high, 0.7071, self.sample_rate))
         self._fm_low_shelf.process_inplace(buf, n_frames)
         self._fm_high_shelf.process_inplace(buf, n_frames)
 
-        # Fast per-block (~10.67 ms) sidechain sibilance & harsh resonance detection
+        # Fast per-block (~10.67 ms) sidechain sibilance, resonance & broad 5.5-11 kHz de-harsh detection
         if self.fast_deess:
             bb_sq = 0.0
             de_sq = 0.0
             res_sq = 0.0
+            dh_sq = 0.0
             d_hp, d_lp = self._deess_hp, self._deess_lp
             r_hp, r_lp = self._res_hp, self._res_lp
+            h_hp, h_lp = self._deharsh_hp, self._deharsh_lp
             for i in range(n_frames):
                 bl, br = float(buf[i, 0]), float(buf[i, 1])
                 bb_sq += 0.5 * (bl * bl + br * br)
@@ -254,36 +273,58 @@ class DynamicsProcessor:
                 _, _, rh_l, rh_r = r_hp.split(bl, br)
                 rl_s, rr_s, _, _ = r_lp.split(rh_l, rh_r)
                 res_sq += 0.5 * (rl_s * rl_s + rr_s * rr_s)
+                _, _, hh_l, hh_r = h_hp.split(bl, br)
+                hl_s, hr_s, _, _ = h_lp.split(hh_l, hh_r)
+                dh_sq += 0.5 * (hl_s * hl_s + hr_s * hr_s)
 
             bb_rms = math.sqrt(bb_sq / n_frames + 1e-12)
             bb_db = 20.0 * math.log10(max(bb_rms, 1e-6))
+            loud_factor = max(0.0, min(1.0, (bb_db + 20.0) / 14.0))
             tgt_de = 0.0
             tgt_res = 0.0
+            tgt_dh = 0.0
             if bb_db > -46.0:
                 sib_ratio = math.sqrt(de_sq / n_frames + 1e-12) / (bb_rms + 1e-6)
                 res_ratio = math.sqrt(res_sq / n_frames + 1e-12) / (bb_rms + 1e-6)
-                if sib_ratio > 0.30:
-                    tgt_de = min(7.5, (sib_ratio - 0.30) * 18.0)
-                if bb_db > -44.0 and res_ratio > 0.42:
-                    tgt_res = min(5.0, (res_ratio - 0.42) * 14.0)
+                dh_ratio = math.sqrt(dh_sq / n_frames + 1e-12) / (bb_rms + 1e-6)
+                max_de = 5.5 if is_lap else 4.5
+                max_res = 4.8 if is_lap else 3.5
+                max_dh = 4.2 if is_lap else 3.2
+                if sib_ratio > 0.28:
+                    tgt_de = min(max_de, (sib_ratio - 0.28) * (13.0 + 4.0 * boost_norm))
+                if bb_db > -40.0 and res_ratio > 0.32:
+                    tgt_res = min(max_res, (res_ratio - 0.32) * (11.0 + 3.5 * boost_norm))
+                if dh_ratio > 0.26:
+                    tgt_dh = min(max_dh, (dh_ratio - 0.26) * (11.0 + 3.5 * boost_norm))
+                if is_lap and loud_factor > 0.3:
+                    tgt_res = max(tgt_res, loud_factor * (0.9 + 1.1 * boost_norm))
+                    tgt_de = max(tgt_de, loud_factor * (0.8 + 1.0 * boost_norm))
 
-            de_coeff = 0.65 if tgt_de > self._deess_env_db else 0.22
-            res_coeff = 0.50 if tgt_res > self._res_env_db else 0.16
+            # Smooth optical ballistics (eliminates modulation squeaks & keeps clarity steady)
+            de_coeff = 0.26 if tgt_de > self._deess_env_db else 0.11
+            res_coeff = 0.22 if tgt_res > self._res_env_db else 0.10
+            dh_coeff = 0.22 if tgt_dh > self._deharsh_env_db else 0.10
             self._deess_env_db += de_coeff * (tgt_de - self._deess_env_db)
             self._res_env_db += res_coeff * (tgt_res - self._res_env_db)
+            self._deharsh_env_db += dh_coeff * (tgt_dh - self._deharsh_env_db)
             self._deess_filter.set_target(
-                compute_peaking_coeffs(6800.0, -self._deess_env_db, 3.0, self.sample_rate)
+                compute_peaking_coeffs(6800.0, -self._deess_env_db, 1.8, self.sample_rate)
             )
             self._res_tamer_filter.set_target(
-                compute_peaking_coeffs(3400.0, -self._res_env_db, 2.8, self.sample_rate)
+                compute_peaking_coeffs(3800.0, -self._res_env_db, 2.0, self.sample_rate)
+            )
+            self._deharsh_filter.set_target(
+                compute_peaking_coeffs(8500.0, -self._deharsh_env_db, 1.1, self.sample_rate)
             )
             self._deess_filter.process_inplace(buf, n_frames)
             self._res_tamer_filter.process_inplace(buf, n_frames)
-            self.deess_gr_db = -self._deess_env_db
+            self._deharsh_filter.process_inplace(buf, n_frames)
+            self.deess_gr_db = -max(self._deess_env_db, self._deharsh_env_db * 0.85)
             self.res_tamer_gr_db = -self._res_env_db
         else:
             self._deess_env_db = 0.0
             self._res_env_db = 0.0
+            self._deharsh_env_db = 0.0
             self.deess_gr_db = 0.0
             self.res_tamer_gr_db = 0.0
 
@@ -311,9 +352,11 @@ class DynamicsProcessor:
         sum_sq = 0.0
         block_peak = 0.0
 
-        # Airy dynamic anti-hiss low-pass (17.5 kHz down to 12.5 kHz max — preserves natural breath!)
-        boost_norm = self.boost_db / 18.0
-        hiss_fc = max(12500.0, min(18500.0, 17500.0 - 3200.0 * boost_norm - 220.0 * self.sib_cut_db))
+        # Keep hiss low-pass silky & open so clarity shines through loud kuthu, rap & melody
+        if is_lap:
+            hiss_fc = max(13200.0, min(16000.0, 16000.0 - 2200.0 * boost_norm - 160.0 * min(2.5, self.sib_cut_db)))
+        else:
+            hiss_fc = max(15200.0, min(18500.0, 18500.0 - 2600.0 * boost_norm - 160.0 * min(2.5, self.sib_cut_db)))
         hw = 2.0 * math.pi * hiss_fc / self.sample_rate
         hiss_lp = self._hiss_lp
         hiss_lp.alpha = hw / (hw + 1.0)

@@ -125,44 +125,68 @@ class RealTimeAudioEngine:
         sib_cut = 0.0
         if ai_feat is not None:
             air_e = float(ai_feat.band_ratios[5])
-            if air_e > 0.14:
-                sib_cut = min(5.5, (air_e - 0.14) * 20.0)
+            if air_e > 0.16:
+                sib_cut = min(2.5, (air_e - 0.16) * 10.0)
 
+        genre_eq_amt = max(0.0, min(1.0, float(ctrl.genre_eq_amount)))
+        user_dyn = max(0.0, min(1.0, float(ctrl.dynamics)))
+        eff_comp = min(1.0, max(user_dyn, comp_amt * (0.45 + 0.55 * user_dyn)))
         for i in range(10):
-            g = float(target_eq[i]) + float(ctrl.eq_user_offset_db[i])
-            if i == 3:       # 250 Hz light mud trim (keep natural chest warmth!)
-                g -= 1.2 * eff_clarity
-            elif i == 4:     # 500 Hz gentle boxiness cleanup
-                g -= 0.6 * eff_clarity
-            elif i == 5:     # 1 kHz natural vocal body
-                g += 1.0 * eff_clarity
-            elif i == 6:     # 2 kHz smooth articulation
+            g = float(target_eq[i]) * genre_eq_amt + float(ctrl.eq_user_offset_db[i])
+            if i == 3:       # 250 Hz clean mud trim lets vocals pop
+                g -= 2.2 * eff_clarity
+            elif i == 4:     # 500 Hz boxiness cleanup
+                g -= 0.8 * eff_clarity
+            elif i == 5:     # 1 kHz warm vocal body
                 g += 1.6 * eff_clarity
-            elif i == 7:     # 4 kHz open presence
-                g += 0.8 * eff_clarity - 1.2 * boost_norm
+            elif i == 6:     # 2 kHz crisp Tamil lyric clarity
+                g += 1.3 * eff_clarity
+            elif i == 7:     # 4 kHz strictly tames shout/squeak
+                g -= 1.2 * boost_norm + 1.2 * eff_clarity
             elif i == 8:     # 8 kHz gentle sibilance polish
-                g -= 1.4 * boost_norm + 0.55 * sib_cut
-            elif i == 9:     # 16 kHz preserve natural air!
-                g -= 1.6 * boost_norm + 0.45 * sib_cut
+                g -= 1.0 * boost_norm + 0.4 * sib_cut
+            elif i == 9:     # 16 kHz preserve open air
+                g -= 0.7 * boost_norm + 0.25 * sib_cut
+            is_laptop = ctrl.output_profile == "laptop"
+            if is_laptop:
+                if i == 0:
+                    g = min(g, -4.5)
+                elif i == 1:
+                    g = min(g, -1.5)
+                elif i == 2:
+                    g = min(g, 1.8)
+                elif i == 6:
+                    g -= 0.4
+                elif i == 7:
+                    g -= 1.8
+                elif i == 8:
+                    g -= 1.4
+                elif i == 9:
+                    g -= 0.8
             eq_buf[i] = max(-15.0, min(15.0, g))
 
+        is_laptop = ctrl.output_profile == "laptop"
         self.eq.set_output_profile(ctrl.output_profile)
         self.eq.set_gains_db(eq_buf)
-        self.bass.set_amount(bass_amt)
+        self.bass.set_amount(bass_amt, laptop_mode=is_laptop)
         self.spatial.set_params(
             width_amt,
             clarity_amt,
-            ctrl.headphone_crossfeed and ctrl.output_profile != "laptop",
+            ctrl.headphone_crossfeed and not is_laptop,
             ctrl.dolby_dialogue,
             ctrl.listening_mode == "movie_atmos",
+            laptop_mode=is_laptop,
+            air_clarity=ctrl.air_clarity,
+            boost_db=ctrl.loudness_boost_db,
         )
         self.dynamics.set_params(
-            comp_amt,
+            eff_comp,
             ctrl.night_mode,
             ctrl.loudness_boost_db,
             sib_cut,
             ctrl.dynamic_loudness,
             ctrl.fast_deess,
+            laptop_mode=is_laptop,
         )
 
         # Always run DSP pipeline to keep delay lines warm (click-free A/B toggle)
@@ -171,14 +195,14 @@ class RealTimeAudioEngine:
         self.spatial.process_inplace(work, n)
         self.dynamics.process_inplace(work, n)
 
-        # Track RMS for loudness-matched A/B Bypass
+        # Track RMS for optional loudness-matched A/B Bypass
         pre_rms = float(np.sqrt(np.mean(self._pre_vis_buf[:n] ** 2) + 1e-10))
         post_rms = float(np.sqrt(np.mean(work[:n] ** 2) + 1e-10))
         self._pre_rms = 0.96 * self._pre_rms + 0.04 * pre_rms
         self._post_rms = 0.96 * self._post_rms + 0.04 * post_rms
 
         if ctrl.bypass:
-            match_gain = min(2.0, self._post_rms / max(self._pre_rms, 1e-5))
+            match_gain = min(2.0, self._post_rms / max(self._pre_rms, 1e-5)) if ctrl.match_level else 1.0
             outdata[:n, :] = np.clip(self._pre_vis_buf[:n, :] * match_gain, -0.944, 0.944)
         else:
             outdata[:n, :] = work[:n, :]

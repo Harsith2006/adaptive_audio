@@ -2,7 +2,7 @@ export const SAMPLE_RATE = 48000;
 export const BLOCK_SIZE = 512;
 export const HPF_CUTOFF_HZ = 35.0;
 export const HPF_Q = 0.70710678;
-export const EQ_DEFAULT_Q = 1.41421356;
+export const EQ_DEFAULT_Q = 1.1;
 export const BASS_LPF_HZ = 110.0;
 export const SPATIAL_MONO_HZ = 150.0;
 export const LIMITER_CEILING_DBFS = -0.5;
@@ -33,67 +33,67 @@ export const PROFILES: AudioProfile[] = [
     id: 'bass',
     name: 'Bass / Hip-Hop / EDM',
     shortName: 'Bass / EDM',
-    eqGainsDb: [1.5, 3.2, 2.8, 0.2, -0.8, 0.0, 0.8, 1.4, 1.6, 1.0],
-    bassDrive: 0.65,
-    spatialWidth: 0.52,
-    vocalClarity: 0.42,
-    compressionAmount: 0.4,
-    description: 'Tight punchy bass without eating headroom, clean balanced highs.',
+    eqGainsDb: [6.0, 5.0, 3.0, 0.0, -1.0, 0.0, 1.0, 1.6, 1.8, 1.2],
+    bassDrive: 0.8,
+    spatialWidth: 0.72,
+    vocalClarity: 0.45,
+    compressionAmount: 0.42,
+    description: 'Deep punchy low-end with smooth silky highs and full headroom protection.',
   },
   {
     id: 'pop',
     name: 'Pop / Electronic',
     shortName: 'Pop / Elec',
-    eqGainsDb: [0.8, 2.2, 1.8, 0.0, -0.4, 0.4, 1.0, 1.4, 1.6, 1.2],
-    bassDrive: 0.45,
-    spatialWidth: 0.56,
-    vocalClarity: 0.52,
+    eqGainsDb: [3.0, 2.0, 1.0, 0.0, 0.0, 1.0, 1.6, 1.8, 1.8, 1.5],
+    bassDrive: 0.55,
+    spatialWidth: 0.7,
+    vocalClarity: 0.55,
     compressionAmount: 0.42,
-    description: 'Warm, clear studio balance with smooth non-fatiguing air.',
+    description: 'Balanced warm studio clarity with punchy lows and smooth air.',
   },
   {
     id: 'jazz',
     name: 'Jazz / Acoustic / Classical',
     shortName: 'Jazz / Acoustic',
-    eqGainsDb: [0.0, 0.8, 0.6, 0.2, 0.0, 0.4, 0.8, 0.8, 1.0, 1.2],
-    bassDrive: 0.16,
-    spatialWidth: 0.64,
-    vocalClarity: 0.42,
-    compressionAmount: 0.18,
-    description: 'Open natural headroom, authentic acoustic stage, gentle sheen.',
+    eqGainsDb: [1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.2, 1.2],
+    bassDrive: 0.25,
+    spatialWidth: 0.76,
+    vocalClarity: 0.45,
+    compressionAmount: 0.2,
+    description: 'Open natural headroom, warm acoustic detail, and airy stereo stage.',
   },
   {
     id: 'rock',
     name: 'Rock / Metal',
     shortName: 'Rock / Metal',
-    eqGainsDb: [0.8, 2.0, 1.6, -0.6, -1.0, 0.6, 1.6, 1.6, 1.0, 0.6],
-    bassDrive: 0.38,
-    spatialWidth: 0.52,
+    eqGainsDb: [3.0, 3.0, 1.0, -1.0, -0.5, 1.0, 2.0, 1.8, 1.4, 0.8],
+    bassDrive: 0.45,
+    spatialWidth: 0.65,
     vocalClarity: 0.55,
-    compressionAmount: 0.45,
-    description: 'Crisp guitar energy, clean low-mids, controlled snare punch.',
+    compressionAmount: 0.46,
+    description: 'Guitar-forward energy, tight low-mids, and controlled snare punch.',
   },
   {
     id: 'speech',
     name: 'Speech / Podcast / Dialogue',
     shortName: 'Speech / Pod',
-    eqGainsDb: [-3.5, -2.5, -0.8, 0.0, 0.4, 1.6, 2.2, 1.0, -0.2, -0.8],
-    bassDrive: 0.0,
-    spatialWidth: 0.18,
-    vocalClarity: 0.85,
-    compressionAmount: 0.55,
-    description: 'Warm, intimate center voice clarity without harshness or rumble.',
+    eqGainsDb: [-6.0, -4.0, -2.0, 0.0, 2.0, 3.5, 3.2, 0.8, -0.8, -1.5],
+    bassDrive: 0.05,
+    spatialWidth: 0.2,
+    vocalClarity: 0.9,
+    compressionAmount: 0.58,
+    description: 'Clear forward center voice with rumble cut and controlled highs.',
   },
   {
     id: 'movie',
     name: 'Movie / Cinematic',
     shortName: 'Cinematic',
-    eqGainsDb: [1.5, 2.8, 2.0, 0.0, -0.5, 1.0, 1.8, 1.2, 1.2, 1.0],
-    bassDrive: 0.55,
-    spatialWidth: 0.72,
+    eqGainsDb: [5.0, 4.0, 2.0, 0.0, -0.8, 0.2, 1.5, 1.6, 1.8, 1.5],
+    bassDrive: 0.68,
+    spatialWidth: 0.88,
     vocalClarity: 0.72,
-    compressionAmount: 0.48,
-    description: 'Spacious Atmos-style 3D room width with locked natural dialogue.',
+    compressionAmount: 0.5,
+    description: 'Wide Atmos-style 3D soundstage with locked, forward dialogue.',
   },
 ];
 
@@ -119,12 +119,12 @@ export const OUTPUT_PROFILES: Record<OutputProfile, OutputProfileConfig> = {
     id: 'laptop',
     label: 'Laptop Speakers',
     shortLabel: 'Laptop',
-    hpfHz: 75.0,
-    description: 'Protects tiny drivers below 75 Hz and tames 650 Hz / 2.8 kHz cabinet harshness.',
+    hpfHz: 115.0,
+    description: 'Cuts sub-bass rattle below 115 Hz and smooths 680 Hz boxiness / 3.8 kHz squeak.',
     compFilters: [
-      { freqHz: 125, q: 1.1, gainDb: 1.5 },
-      { freqHz: 650, q: 1.8, gainDb: -2.4 },
-      { freqHz: 2800, q: 2.2, gainDb: -1.4 },
+      { freqHz: 160, q: 1.0, gainDb: 1.8 },
+      { freqHz: 680, q: 1.6, gainDb: -3.2 },
+      { freqHz: 3800, q: 1.6, gainDb: -4.5 },
     ],
   },
   headphones: {
@@ -161,9 +161,13 @@ export interface UserControls {
   bassPunch: number; // 0..1
   spatialWidth: number; // 0..1
   vocalClarity: number; // 0..1
+  airClarity: number; // 0..1 (squeak-free 9 kHz air high-shelf)
+  dynamics: number; // 0..1 (multiband glue / punch control)
+  genreEqAmount: number; // 0..1 (scales AI/manual profile EQ depth)
+  matchLevel: boolean; // loudness-matched A/B bypass comparison
   dolbyDialogue: boolean; // Center-channel series opto leveler & warm presence
   dynamicLoudness: boolean; // Fletcher-Munson ISO 226 dynamic equal-loudness contour
-  fastDeess: boolean; // Fast per-block dynamic 6.8 kHz de-esser & 3.4 kHz resonance tamer
+  fastDeess: boolean; // Fast per-block dynamic 6.8 kHz de-esser, 3.2 kHz resonance & 8.2 kHz de-harsh
   loudnessBoostDb: number; // 0..18 dB quiet-movie makeup boost
   nightMode: boolean;
   headphoneCrossfeed: boolean;
@@ -176,13 +180,17 @@ export const DEFAULT_CONTROLS: UserControls = {
   outputProfile: 'speakers',
   autoMode: true,
   manualProfileIndex: 0,
-  bassPunch: 0.62,
-  spatialWidth: 0.58,
-  vocalClarity: 0.5,
+  bassPunch: 0.75,
+  spatialWidth: 0.72,
+  vocalClarity: 0.6,
+  airClarity: 0.38,
+  dynamics: 0.4,
+  genreEqAmount: 0.8,
+  matchLevel: false,
   dolbyDialogue: false,
   dynamicLoudness: true,
   fastDeess: true,
-  loudnessBoostDb: 0,
+  loudnessBoostDb: 6.0,
   nightMode: false,
   headphoneCrossfeed: false,
   bypass: false,
@@ -461,9 +469,14 @@ export function generateVerilogCoeffHeader(rows: FpgaStageRow[]): string {
   return lines.join('\n');
 }
 
-export function blendProfileParams(probs: number[], userOffsets: number[] = []) {
+export function blendProfileParams(
+  probs: number[],
+  userOffsets: number[] = [],
+  genreEqAmount: number = 1.0,
+) {
   const sum = probs.reduce((a, b) => a + b, 0);
   const p = sum > 1e-8 ? probs.map((v) => v / sum) : PROFILES.map(() => 1 / PROFILES.length);
+  const amt = Math.max(0, Math.min(1, genreEqAmount));
 
   const eqGainsDb = EQ_BANDS_HZ.map((_, bandIdx) => {
     let acc = 0;
@@ -471,7 +484,7 @@ export function blendProfileParams(probs: number[], userOffsets: number[] = []) 
       acc += p[profIdx] * prof.eqGainsDb[bandIdx];
     });
     const offset = userOffsets[bandIdx] ?? 0;
-    return Math.max(-15, Math.min(15, acc + offset));
+    return Math.max(-15, Math.min(15, acc * amt + offset));
   });
 
   const bassDrive = PROFILES.reduce((acc, prof, i) => acc + p[i] * prof.bassDrive, 0);
